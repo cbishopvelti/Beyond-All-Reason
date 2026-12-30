@@ -83,6 +83,19 @@ def test_each_chat_plays_its_own_team():
     asyncio.run(scenario())
 
 
+def test_a_chat_that_joins_again_leaves_its_earlier_player():
+    async def scenario():
+        game = await FakeGame.start()
+        async with server_for(game.port) as client:
+            _, first = await join(client, game, 1, name="red")
+            result, _ = await join(client, game, 0, name="red", help_user=True, replaces="red")
+            assert result["player"] == "red" and result["seat"] == told(0)
+            assert await first.receive() is None
+        game.server.close()
+
+    asyncio.run(scenario())
+
+
 def test_joining_before_the_match_waits_for_a_team():
     async def scenario():
         game = await FakeGame.start()

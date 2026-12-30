@@ -9,6 +9,8 @@ local UNDECLARED = {
 	mission_editor_play = true,
 	missionoptions = true,
 	scenariooptions = true,
+	-- set by the lobby add-on of modules/mcp_bridge: the AI client that helps the player
+	mcp_player_client = true,
 	-- a start script key that is no mod option, read by cmd_idle_players.lua
 	startpostype = true,
 	-- an override of the start position tool, for a start script

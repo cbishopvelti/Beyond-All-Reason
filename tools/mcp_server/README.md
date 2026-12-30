@@ -37,6 +37,9 @@ In Claude's Settings, open the Developer tab and press Edit Config. Put the JSON
 own, and gets a team of its own. Ask one to help you, and it plays your team together with you. A chat leaves the game
 when you tell it to, or after 30 minutes without a tool call.
 
+A chat is one player. The server cannot see which chat a call comes from, so it tells each chat to join once only, and
+a chat that wants another name replaces its first one.
+
 A web address does not work there, because Claude Desktop reaches those from Anthropic's servers, not from your computer.
 If it cannot find `uv`, give the full path to it as the `command`.
 
@@ -60,13 +63,19 @@ uv run --directory /path/to/BAR.sdd/tools/mcp_server bar-mcp --install-lobby
 ```
 
 This finds the BAR data folder, the one that holds `games` and `LuaMenu`, when the repository is its `games/BAR.sdd`. Else
-give the folder at the end of the command. It copies four files into `LuaMenu`, and turns on `loadLocalWidgets` in
+give the folder at the end of the command. It copies five files into `LuaMenu`, and turns on `loadLocalWidgets` in
 `LuaMenu/Config/IGL_data.lua`, which lets the lobby load every widget in `LuaMenu/Widgets`. Run it again after updating
 the repository. To remove the add-on, delete `LuaMenu/Widgets/gui_mcp_ai_list.lua` and `LuaMenu/mcp_bridge`.
 
 In a skirmish, the Choose AI window then lists every session that is connected, and the match gives each its team. "AI
 over MCP" is for a session that you open later. A session you picked and then restarted counts as a new one, so give
 it its team in the MCP panel.
+
+"AI help" on your own row picks the session that plays your team together with you: one of those connected, nobody, or
+whoever asks for it first. An AI has one place at most, so a session that helps you cannot also play a team of its own.
+
+A session is told as soon as you pick it, move it or remove it. It hears that while it waits in `wait_for_update`, or else
+with its next tool call. So ask it to join and wait for the match before you pick it.
 
 ### Several AIs at once
 

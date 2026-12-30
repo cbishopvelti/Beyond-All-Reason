@@ -37,7 +37,7 @@ local requests = {} ---@type McpRequest[] what the gadget has yet to take
 local ownTeamID ---@type TeamID?
 local playableTeamIDs = {} ---@type TeamID[]
 local hasMcpTeams = false
-local chosenKeys = {} ---@type table<TeamID, string> the client that the player chose for the team in the lobby
+local chosenKeys = {} ---@type table<TeamID, string> the client that the player chose for the team in the lobby, or `none`
 -- The engine has an ID for the match only once it starts, and clients may connect before that.
 local matchID = string.format("%x-%x", os.time(), math.random(0, 0xFFFFFF))
 local version = 0
@@ -102,6 +102,7 @@ local function findPlayableTeams()
 	if not Spring.GetSpectatingState() then
 		ownTeamID = Spring.GetLocalTeamID()
 		playableTeamIDs[#playableTeamIDs + 1] = ownTeamID
+		chosenKeys[ownTeamID] = Spring.GetModOptions().mcp_player_client
 	end
 	table.sort(playableTeamIDs)
 end
@@ -111,18 +112,20 @@ end
 ---play it.
 ---@param previousTeamID TeamID?
 ---@param clientKey string?
----@param wantsOwnTeam boolean whether it is to help the player, and take no other team
+---@param wantsOwnTeam boolean whether it asks to help the player, and for no other team
 ---@return TeamID[]
 local function getOffers(previousTeamID, clientKey, wantsOwnTeam)
 	local offers = { previousTeamID }
-	if wantsOwnTeam then
-		offers[#offers + 1] = ownTeamID
-		return offers
-	end
 	for _, teamID in ipairs(playableTeamIDs) do
 		if clientKey and chosenKeys[teamID] == clientKey then
 			offers[#offers + 1] = teamID
 		end
+	end
+	if wantsOwnTeam then
+		if not chosenKeys[ownTeamID] then
+			offers[#offers + 1] = ownTeamID
+		end
+		return offers
 	end
 	for _, teamID in ipairs(playableTeamIDs) do
 		local _, _, isDead = Spring.GetTeamInfo(teamID, false)

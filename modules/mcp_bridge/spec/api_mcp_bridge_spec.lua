@@ -14,6 +14,7 @@ describe("MCP Listener widget", function()
 	local players ---@type table<integer, { spectator: boolean }>
 	local luaAIs ---@type table<integer, string>
 	local chosenKeys ---@type table<integer, string> from the lobby add-on
+	local modOptions ---@type table<string, string>
 	local engineAIs ---@type table<integer, string>
 	local dead ---@type table<integer, boolean>
 	local commands ---@type string[]
@@ -93,6 +94,9 @@ describe("MCP Listener widget", function()
 				GetGameRulesParam = function(name)
 					return ({ ainame_1 = "Red", ainame_2 = "Blue", GameID = GAME_ID })[name]
 				end,
+				GetModOptions = function()
+					return modOptions
+				end,
 				GetConfigInt = function(_, default)
 					return default
 				end,
@@ -134,7 +138,7 @@ describe("MCP Listener widget", function()
 	before_each(function()
 		players = { [0] = { spectator = false } }
 		luaAIs = { [RED] = "MCPAI", [BLUE] = "MCPAI", [OTHER_AI] = "SimpleAI" }
-		dead, engineAIs, chosenKeys, savedConfig = {}, {}, {}, nil
+		dead, engineAIs, chosenKeys, modOptions, savedConfig = {}, {}, {}, {}, nil
 	end)
 
 	it("runs with spectators, and stops once another player joins", function()
@@ -197,6 +201,22 @@ describe("MCP Listener widget", function()
 			assert.are.equal(OWN_TEAM, connect(1, nil, "helper", nil, true).team_id)
 			assert.is_nil(connect(2, nil, "helper", nil, true).team_id)
 			assert.are.equal(RED, connect(3).team_id)
+		end)
+
+		it("keeps the player's team for the client that was chosen to help in the lobby", function()
+			modOptions = { mcp_player_client = "abc" }
+			start()
+			assert.is_nil(connect(1, nil, "asks", "def", true).team_id)
+			assert.are.equal(OWN_TEAM, connect(2, nil, "chosen", "abc").team_id)
+			assert.are.equal(RED, connect(3).team_id)
+		end)
+
+		it("gives the player's team to nobody if the player wants so", function()
+			modOptions = { mcp_player_client = "none" }
+			luaAIs = {}
+			start()
+			assert.is_nil(connect(1, nil, "asks", "abc", true).team_id)
+			assert.is_nil(connect(2).team_id)
 		end)
 
 		it("offers no dead team", function()

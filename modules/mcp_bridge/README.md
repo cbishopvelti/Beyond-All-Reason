@@ -22,6 +22,7 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 | `widgets/api_mcp_bridge.lua` | The widget: requests in, answers and updates out, `WG.mcpBridge` |
 | `widgets/gui_mcp_panel.lua` | The panel that shows and changes who plays which team |
 | `lobby/gui_mcp_ai_list.lua` | An add-on for the lobby, which `bar-mcp --install-lobby` copies there |
+| `lobby/picks.lua` | Which client the player picked for which team in the lobby |
 | `listener.lua` | The TCP listener, for the widget and the lobby add-on |
 | `client_setup.lua` | The settings for MCP clients that the panel and the lobby add-on show |
 | `client_names.lua` | Names for clients, for both too |
@@ -41,7 +42,8 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 A client that connects gets, in this order: the team it had earlier in this match, if that is free; the team that the
 player chose it for in the lobby; the free open team with the lowest ID that was not chosen for another client; or, in a
 match without open teams, the local player's own team. Otherwise it waits without a team. A client with `own_team` in its
-`hello` helps the player: it gets the local player's own team, or none.
+`hello` helps the player: it gets a team chosen for it, or the local player's own team, or none. The player can also
+choose in the lobby who helps them, and then nobody else gets their team by itself.
 The player changes this in the panel at any time. A client plays one team at most, and a team has one client at most. A
 team whose client leaves stands idle until another takes it.
 
@@ -50,6 +52,16 @@ team whose client leaves stands idle until another takes it.
 The lobby add-on listens on the same port while no match runs, and greets clients as a match does, with a `seat` that has
 no team. It lists them in the lobby's Choose AI window. Choosing one adds `MCPAI` with the option `mcp_client`, which holds
 the client's `client_key`; the match reads it with `Spring.GetAIInfo`. The team keeps the client's name.
+
+A selector on the player's own row says who helps them: whoever asks, nobody, or one client. As the match starts, it goes
+into the option `mcp_player_client`: left out for whoever asks, `none`, or a `client_key`. It is no option for players to
+set, so `modoptions.lua` does not list it.
+
+A client has one place at most, as an AI or as the helper. The window refuses a client that has one, and an AI that was
+cloned in the lobby becomes an "AI over MCP" without a client.
+
+The client hears of its place at once, in a `seat` with `lobby`, and again when the place, the map or the players change.
+A `seat` without `lobby` says that the player took the place away.
 
 ### `WG.mcpBridge`
 
@@ -92,7 +104,11 @@ has no team, and `reason` says why.
 ```json
 {"type":"seat","team_id":1,"team_name":"Red"}
 {"type":"seat","reason":"The player has not given you a team yet"}
+{"type":"seat","reason":"The player picked you to play as \"Red(1)\", on Team 2. ...","lobby":{"role":"ai","name":"Red(1)","team":2,"faction":"Random","map":"Supreme Isthmus v2.1","players":[{"name":"Player","team":1,"faction":"Armada","is_ai":false}]}}
 ```
+
+`lobby` comes only before a match: `role` is `ai`, or `helper` for the player's own team, and `team` is the side as the
+lobby numbers it. The lobby numbers no teams as the match does, so there is no `team_id` yet.
 
 Updates from before a `seat` belong to the earlier team, so the server drops the ones it still holds. An answer to a
 request sent before it may still arrive after it.

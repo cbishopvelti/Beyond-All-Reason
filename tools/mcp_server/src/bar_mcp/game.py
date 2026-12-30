@@ -32,6 +32,11 @@ NO_GAME = (
     "is by default."
 )
 
+LOADING = (
+    "The player picked you for a team, and the match is loading, or they closed the lobby. Call wait_for_update until you "
+    "have your team."
+)
+
 
 class GameError(Exception):
     """A failure the LLM should read."""
@@ -60,12 +65,18 @@ class Inbox:
     def __init__(self) -> None:
         self.seat: Seat | None = None
         self.no_seat_reason = "The game has not said which team is yours yet."
+        self.lobby: dict[str, Any] | None = None
         self._told_seat: Seat | None = None
+        self._told_pick: dict[str, Any] | None = None
         self._update: dict[str, Any] | None = None
         self._filled = asyncio.Event()
 
-    def set_seat(self, seat: Seat | None, reason: str = "") -> None:
+    def set_seat(self, seat: Seat | None, reason: str = "", lobby: dict[str, Any] | None = None) -> None:
+        """`lobby` is the team that the player picked for the LLM, before the match."""
         self.no_seat_reason = reason
+        self.lobby = lobby
+        if seat is not None:
+            self._told_pick = None
         if seat != self.seat:
             self.seat = seat
             self._update = None
@@ -103,10 +114,13 @@ class Inbox:
 
     def take_seat(self) -> dict[str, Any] | None:
         """The present seat, if the LLM does not know it yet."""
-        if self.seat == self._told_seat:
+        if not self._has_seat_news():
             return None
         self._told_seat = seat = self.seat
+        self._told_pick = self._pick()
         self._note_filled()
+        if self.lobby is not None:
+            return {"reason": "seat", "seat": {"status": self.no_seat_reason, "lobby": self.lobby}}
         if seat is None:
             return {"reason": "seat", "seat": {"problem": self.no_seat_reason}}
         return {
@@ -114,8 +128,15 @@ class Inbox:
             "seat": {"team_id": seat.team_id, "team_name": seat.team_name, "map": seat.map},
         }
 
+    def _pick(self) -> dict[str, Any] | None:
+        # The other players come and go while the player sets up the match, which is no reason to wake the LLM.
+        return self.lobby and {key: value for key, value in self.lobby.items() if key != "players"}
+
+    def _has_seat_news(self) -> bool:
+        return self.seat != self._told_seat or self._pick() != self._told_pick
+
     def _note_filled(self) -> None:
-        if self._update is not None or self.seat != self._told_seat:
+        if self._update is not None or self._has_seat_news():
             self._filled.set()
         else:
             self._filled.clear()
@@ -140,8 +161,12 @@ class Game:
     @property
     def problem(self) -> str | None:
         """Why the LLM cannot play at present."""
+        if self._problem == NO_GAME and self.inbox.lobby is not None:
+            return LOADING
         if self._problem is not None:
             return self._problem
+        if self.inbox.lobby is not None:
+            return self.inbox.no_seat_reason
         if self.inbox.seat is None:
             return f"You have no team. {self.inbox.no_seat_reason}"
         return None
@@ -231,7 +256,8 @@ class Game:
         if team_id is None:
             reason = str(message.get("reason") or "The game gave no reason.")
             logger.info("No team: %s", reason)
-            self.inbox.set_seat(None, reason)
+            lobby = message.get("lobby")
+            self.inbox.set_seat(None, reason, lobby if isinstance(lobby, dict) else None)
             return
         game_id = self._welcome.get("game_id")
         logger.info("Playing team %s", team_id)
