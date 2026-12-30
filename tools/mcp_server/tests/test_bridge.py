@@ -78,7 +78,7 @@ def test_wait_for_update_is_only_offered_without_the_channel(channel):
     async def scenario():
         async with server_for(free_port(), channel=channel) as client:
             names = {tool.name for tool in (await client.list_tools()).tools}
-            assert names == set(METHODS) | (set() if channel else {"wait_for_update"})
+            assert names == set(METHODS) | {"join"} | (set() if channel else {"wait_for_update"})
             experimental = client.server_capabilities.experimental
             assert experimental == ({"claude/channel": {}} if channel else None)
 
@@ -321,6 +321,19 @@ def test_any_tool_tells_of_a_new_team_once():
             assert json.loads(news.text) == {"seat": told(2)}
             again, _ = await asyncio.gather(client.call_tool("get_map", {}), player.answer(ok=True, result={}))
             assert len(again.content) == 1
+
+    asyncio.run(scenario())
+
+
+def test_joining_with_a_code_takes_another_team():
+    async def scenario():
+        async with match() as (game, player, client):
+            assert "code" in await call(client, "join", code="K7")
+            asked = asyncio.create_task(call(client, "join", code="k7qd"))
+            assert await player.receive() is None
+            again = await game.join(team_id=3)
+            assert again.hello["client_key"] == "K7QD" and "previous" not in again.hello
+            assert await asked == {"reason": "seat", "seat": told(3)}
 
     asyncio.run(scenario())
 

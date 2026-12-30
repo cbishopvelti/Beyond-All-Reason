@@ -8,13 +8,13 @@ from fake_game import FakeGame, free_port, seat, told, update
 from mcp.client import Client
 from test_bridge import call
 
-from bar_mcp import chats
+from bar_mcp import chats, server
 from bar_mcp.chats import ChatServer
 
 
 @pytest.fixture(autouse=True)
 def quick_join(monkeypatch):
-    monkeypatch.setattr(chats, "JOIN_SECONDS", 0.3)
+    monkeypatch.setattr(server, "JOIN_SECONDS", 0.3)
 
 
 @asynccontextmanager
@@ -91,6 +91,28 @@ def test_a_chat_that_joins_again_leaves_its_earlier_player():
             result, _ = await join(client, game, 0, name="red", help_user=True, replaces="red")
             assert result["player"] == "red" and result["seat"] == told(0)
             assert await first.receive() is None
+        game.server.close()
+
+    asyncio.run(scenario())
+
+
+def test_a_code_is_for_one_player():
+    async def scenario():
+        game = await FakeGame.start()
+        async with server_for(game.port) as client:
+            assert "code" in await call(client, "join", name="red", code="K7QDX")
+            result, first = await join(client, game, 1, name="red", code="k7-qd")
+            assert result["player"] == "red" and first.hello["client_key"] == "K7QD"
+
+            # The chat forgets to pass `replaces`.
+            result, second = await join(client, game, 1, name="red", code="K7QD")
+            assert result == {"player": "red 2", "reason": "seat", "seat": told(1)}
+            assert second.hello["client_key"] == "K7QD"
+            assert await first.receive() is None
+            assert "was used to join again" in await call(client, "get_summary", player="red")
+
+            _, other = await join(client, game, 2, name="blue", code="M4RT")
+            assert other.hello["client_key"] == "M4RT"
         game.server.close()
 
     asyncio.run(scenario())

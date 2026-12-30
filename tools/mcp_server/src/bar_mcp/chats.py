@@ -17,9 +17,11 @@ from pydantic import Field
 from bar_mcp.game import Game, GameError
 from bar_mcp.server import INSTRUCTIONS, WAIT_INSTRUCTIONS, BridgeServer
 from bar_mcp.tools import (
+    JOIN,
     MAX_WAIT_SECONDS,
     METHODS,
     WAIT_FOR_UPDATE,
+    Code,
     Params,
     WaitForUpdate,
     describe,
@@ -27,15 +29,14 @@ from bar_mcp.tools import (
 
 # A chat does not say when it is over. Its player would take a team in every later match.
 IDLE_SECONDS = 30 * 60.0
-JOIN_SECONDS = 3.0
 # Short, because Claude Desktop may hold back the calls of other chats meanwhile.
 WAIT_SECONDS = 15.0
 
 CHAT_INSTRUCTIONS = (
     """\
 Every chat is a player of its own, and never more than one. Call join once in this chat, before any other tool, and pass \
-the `player` it returns to all of them. Then call wait_for_update until you have a team: the user sees you in the lobby \
-and picks you there, and you only hear of it while you wait.
+the `player` it returns to all of them. The lobby shows the user a code for each team. Pass it to join, and that team is yours. \
+Without a code, ask the user for one. Then call wait_for_update until the match starts: you only hear of it while you wait.
 
 """
     + INSTRUCTIONS.format(updates=WAIT_INSTRUCTIONS)
@@ -54,9 +55,13 @@ class Join(Params):
         str,
         Field(min_length=1, max_length=40, description="What the user sees in the game. A name they gave you, or your own"),
     ]
+    code: Annotated[
+        Code | None,
+        Field(description="The code that the user gave you in this chat, from the lobby or the match. It decides your team. Never reuse one from another chat"),
+    ] = None
     help_user: Annotated[
         bool,
-        Field(description="True to command the user's own team together with them, if they ask for that. Else you get another team"),
+        Field(description="Only without a code: true to command the user's own team together with them, if they ask for that"),
     ] = False
     replaces: Annotated[
         str | None,
@@ -77,6 +82,7 @@ class WaitBriefly(WaitForUpdate):
 @dataclass
 class ChatPlayer:
     game: Game
+    code: str | None
     connection: asyncio.Task[None]
     last_call: float = field(default_factory=time.monotonic)
     calls_running: int = 0
@@ -90,6 +96,7 @@ class ChatServer(BridgeServer):
         self._port = port
         self._tools = METHODS | {WAIT_FOR_UPDATE: WaitBriefly, "leave": Leave}
         self._players: dict[str, ChatPlayer] = {}
+        self._outdated: set[str] = set()
 
     async def play(self) -> None:
         """Send off the players of chats that have gone silent, and all of them once cancelled."""
@@ -105,7 +112,7 @@ class ChatServer(BridgeServer):
                 await self._remove(name)
 
     async def _list_tools(self, ctx: Any, params: types.PaginatedRequestParams | None) -> types.ListToolsResult:
-        tools = [describe("join", Join)]
+        tools = [describe(JOIN, Join)]
         for name, model in self._tools.items():
             tool = describe(name, model)
             schema = tool.input_schema
@@ -116,7 +123,7 @@ class ChatServer(BridgeServer):
 
     async def _call_tool(self, ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
         arguments = dict(params.arguments or {})
-        if params.name == "join":
+        if params.name == JOIN:
             return await self._respond(self.game, self._join(arguments))
         name = arguments.pop("player", None)
         player = self._players.get(name) if isinstance(name, str) else None
@@ -135,20 +142,21 @@ class ChatServer(BridgeServer):
         wanted = Join.model_validate(arguments)
         if wanted.replaces in self._players:
             await self._remove(wanted.replaces)
+        # A code is for one player. This is the same chat again, or one that the user moved the team to.
+        for other, player in list(self._players.items()):
+            if wanted.code and player.code == wanted.code:
+                await self._remove(other)
+                self._outdated.add(other)
         name, number = wanted.name, 1
-        while name in self._players:
+        # Not the name of one that lost its code, whose chat may still use it.
+        while name in self._players or name in self._outdated:
             number += 1
             name = f"{wanted.name} {number}"
         # Made from the name, so that a team picked in the lobby is still this chat's after Claude Desktop restarts.
-        key = hashlib.sha256(name.encode()).hexdigest()[:16]
+        key = wanted.code or hashlib.sha256(name.encode()).hexdigest()[:16]
         game = Game(self._port, client_key=key, own_team=wanted.help_user)
-        self._players[name] = ChatPlayer(game, asyncio.create_task(game.play(name)))
-        try:
-            async with asyncio.timeout(JOIN_SECONDS):
-                await game.inbox.wait()
-        except TimeoutError:
-            return {"player": name, "problem": game.problem}
-        return {"player": name} | (game.inbox.take_seat() or {})
+        self._players[name] = ChatPlayer(game, wanted.code, asyncio.create_task(game.play(name)))
+        return {"player": name} | await self._wait_for_seat(game)
 
     async def _leave(self, name: str) -> dict[str, Any]:
         await self._remove(name)
@@ -157,7 +165,13 @@ class ChatServer(BridgeServer):
     async def _refuse(self, name: Any) -> None:
         if name is None:
             raise GameError("Pass your `player`. If you have none in this chat, call join first.")
-        raise GameError(f"There is no player {name!r} any more. Call join again, with the same name.")
+        if name in self._outdated:
+            raise GameError(
+                f"The code of {name!r} was used to join again, so that player has left. If you joined twice in this chat, "
+                "use the `player` from the last time. Else another chat has your team: tell the user, and do not join "
+                "unless they give you a new code."
+            )
+        raise GameError(f"There is no player {name!r} any more. Call join again, with the same name and code.")
 
     async def _remove(self, name: str) -> None:
         connection = self._players.pop(name).connection

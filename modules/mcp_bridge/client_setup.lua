@@ -9,6 +9,12 @@ local ClientSetup = {}
 ---@field desktop string for the configuration file of Claude Desktop, and of other clients that take JSON
 ---@field code string a command for Claude Code
 
+---@param code string
+---@return string message for the player to send in a chat
+function ClientSetup.GetMessage(code)
+	return ("Join my Beyond All Reason game with the code %s, and wait for the match."):format(code)
+end
+
 ---@param gameName string the archive's name, with its version
 ---@param port integer
 ---@return McpClientSetup? setup nil for a packaged game, which has no server

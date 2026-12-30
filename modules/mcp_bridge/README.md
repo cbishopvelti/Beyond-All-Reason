@@ -58,15 +58,18 @@ team whose client leaves stands idle until another takes it.
 ### In the lobby
 
 The lobby add-on listens on the same port while no match runs, and greets clients as a match does, with a `seat` that has
-no team. It lists them in the lobby's Choose AI window. Choosing one adds `MCPAI` with the option `mcp_client`, which holds
-the client's `client_key`; the match reads it with `Spring.GetAIInfo`. The team keeps the client's name.
+no team. It gives the player's own team and each AI over MCP a code of four letters and digits, shown on their rows. A
+client that joins with a code sends it as its `client_key`, so the code alone says which team is its. The add-on also
+lists the clients that are connected in the lobby's Choose AI window, where the player can pick one by name.
 
-A selector on the player's own row says who helps them: whoever asks, nobody, or one client. As the match starts, it goes
-into the option `mcp_player_client`: left out for whoever asks, `none`, or a `client_key`. It is no option for players to
-set, so `modoptions.lua` does not list it.
+An AI over MCP is an `MCPAI` with the option `mcp_client`, which holds the code, or the `client_key` of the client picked;
+the match reads it with `Spring.GetAIInfo`. As the match starts, the one for the player's own team goes into the option
+`mcp_player_client`, which is `none` if the player wants no help. It is no option for players to set, so `modoptions.lua`
+does not list it. In the match, the panel shows the codes of the teams that nobody plays, and they still work.
 
-A client has one place at most, as an AI or as the helper. The window refuses a client that has one, and an AI that was
-cloned in the lobby becomes an "AI over MCP" without a client.
+A client has one place at most, as an AI or as the helper. A code is for one client: the add-on rejects a second one while
+the first is connected, and the player can ask for a new code, which ends the old one. An AI that was cloned in the lobby
+becomes an "AI over MCP" with a code of its own.
 
 The client hears of its place at once, in a `seat` with `lobby`, and again when the place, the map or the players change.
 A `seat` without `lobby` says that the player took the place away.
@@ -79,7 +82,7 @@ For the panel. It exists while the widget runs.
 | --- | --- |
 | `GetVersion()` | A number that changes whenever any result below would |
 | `GetStatus()` | `{ listening = boolean, port = integer, problem = string? }` |
-| `GetTeams()` | A list by team ID: `teamID`, `name`, `isOwn` (boolean), `clientID` (nil while nobody plays it) |
+| `GetTeams()` | A list by team ID: `teamID`, `name`, `isOwn` (boolean), `clientID` (nil while nobody plays it), `code` (nil if the lobby gave none) |
 | `GetClients()` | A list by client ID: `clientID` (integer), `name` (unique, such as `claude-code 2`), `teamID` (nil while waiting) |
 | `Assign(teamID, clientID)` | Gives the team to the client, taking each from its present partner. With nil for `clientID`, frees the team |
 
@@ -101,7 +104,7 @@ The server speaks first. The widget answers `welcome`, or `rejected` and closes.
 ```
 
 `name` is what the player sees in the lobby and the panel. `client_key` is letters and digits that stay the same while the
-server runs, by which the match knows the client chosen in the lobby. `own_team` is `true` for a
+server runs, by which the match knows the client chosen in the lobby, or the code that the client joined with. `own_team` is `true` for a
 client that is to help the player, and else left out. `previous` is the last seat the server had, left out when it had none.
 
 ### Seats, widget to server

@@ -20,6 +20,11 @@ describe("the settings for MCP clients", function()
 		)
 	end)
 
+	it("come with the message that gives a chat its code", function()
+		local message = SpecEnv.include(SpecEnv.new({}), "modules/mcp_bridge/client_setup.lua").GetMessage("K7QD")
+		assert.is_truthy(message:find("with the code K7QD", 1, true))
+	end)
+
 	it("name the port only if it is not the usual one", function()
 		local setup = get("/bar/games/BAR.sdd", 5000)
 		assert.are.same({ BAR_MCP_PORT = "5000" }, Json.decode(setup.desktop).mcpServers["beyond-all-reason"].env)

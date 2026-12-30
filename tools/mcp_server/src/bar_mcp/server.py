@@ -25,9 +25,11 @@ from bar_mcp.digest import digest_order_results
 from bar_mcp.game import DEFAULT_PORT, Game, GameError
 from bar_mcp.lobby import InstallError, install
 from bar_mcp.tools import (
+    JOIN,
     MAX_WAIT_SECONDS,
     METHODS,
     WAIT_FOR_UPDATE,
+    JoinWithCode,
     WaitForUpdate,
     describe,
 )
@@ -39,6 +41,7 @@ CHANNEL_CAPABILITY = "claude/channel"
 CHANNEL_NOTIFICATION = "notifications/claude/channel"
 # Nothing tells a channel when Claude's turn ends. This long without a tool call counts as finished.
 QUIET_SECONDS = 5.0
+JOIN_SECONDS = 3.0
 
 INSTRUCTIONS = """\
 You command one team in Beyond All Reason, a real-time strategy game that keeps running while you think.
@@ -47,6 +50,8 @@ Once you have a team and the match has started, call get_guide, once per match: 
 Then get_summary, get_map and list_teams. Keep builders and factories busy by queueing several orders at once. \
 Leave what must happen fast or again and again to set_group: a group follows its standing orders without you. \
 Positions are x and z in elmos from the north-west corner. You see only what your team sees.
+
+When the player gives you a code of four letters and digits, call join with it: it is your team's.
 
 A `seat` tells you which team is yours. It comes with an update or after a tool's result, first when you get a team, \
 and again whenever the player moves you or a new match starts. From then on, forget the units and orders you knew: they \
@@ -102,7 +107,9 @@ class BridgeServer(Server):
         self._client_ready = asyncio.Event()
         self._calls_running = 0
         self._last_activity = float("-inf")
-        self._tools = METHODS if channel else METHODS | {WAIT_FOR_UPDATE: WaitForUpdate}
+        self._tools = METHODS | {JOIN: JoinWithCode}
+        if not channel:
+            self._tools |= {WAIT_FOR_UPDATE: WaitForUpdate}
         self.middleware.append(self._notice_client)
 
     def get_capabilities(
@@ -160,9 +167,20 @@ class BridgeServer(Server):
         params = self._tools[name].model_validate(arguments)
         if isinstance(params, WaitForUpdate):
             return await self._wait_for_update(game, params.timeout_seconds)
+        if isinstance(params, JoinWithCode):
+            await game.join_with(params.code)
+            return await self._wait_for_seat(game)
         sent = params.model_dump(exclude_none=True)
         result = await game.request(name, sent)
         return digest_order_results(result, sent["orders"]) if name == "give_orders" else result
+
+    async def _wait_for_seat(self, game: Game) -> dict[str, Any]:
+        try:
+            async with asyncio.timeout(JOIN_SECONDS):
+                await game.inbox.wait()
+        except TimeoutError:
+            return {"problem": game.problem}
+        return game.inbox.take_seat() or {}
 
     async def _wait_for_update(self, game: Game, timeout_seconds: float) -> dict[str, Any]:
         try:
