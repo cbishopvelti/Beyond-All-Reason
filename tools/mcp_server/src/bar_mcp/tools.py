@@ -65,7 +65,8 @@ class ListUnits(Params):
     """Units you can see, optionally by owner, kind, name or area.
 
     `x`, `z` and `radius` go together. `health` and `build_progress` run from 0 to 1. An enemy known only from radar
-    has `radar: true` and no `name`.
+    has `radar: true` and no `name`. Enemy buildings that you saw earlier and cannot see now are listed too, with
+    `last_seen` in game seconds, and `max_range` in elmos when armed: they may be gone. To attack one, give its `x` and `z`.
     """
 
     scope: Annotated[Literal["own", "ally", "enemy"] | None, Field(description="Default own")] = None
@@ -155,6 +156,7 @@ class Order(Params):
     name: UnitName | None = None
     facing: Facing | None = None
     count: Annotated[int | None, Field(ge=1, le=100, description="Default 1")] = None
+    first: Annotated[bool | None, Field(description="For produce: ahead of the rest of the queue")] = None
     state: (
         Literal["hold_fire", "return_fire", "fire_at_will", "hold_position", "maneuver", "roam"] | None
     ) = None
@@ -173,16 +175,20 @@ class GiveOrders(Params):
     - resurrect: `feature_id`, or `x`, `z`, `radius`
     - unload: `x`, `z`, optional `radius` (default 100)
     - build: `name`, `x`, `z`, optional `facing`. For builders.
-    - produce: `name`, optional `count`. For factories; always added to the queue.
-    - stop, wait, self_destruct: nothing. `wait` toggles, and so does `self_destruct` during its countdown.
+    - produce: `name`, optional `count`. For factories; added to the end of the queue. `first: true` puts it right
+      behind the unit under construction, for something urgent, and makes it once even if the factory repeats.
+    - stop: nothing. It drops all orders; a factory clears its queue, and finishes the unit under construction.
+    - wait: nothing to pause, `enabled: false` to carry on. The queue is kept.
+    - self_destruct: nothing. Given again during the countdown, it cancels.
     - fire_state: `state` of hold_fire, return_fire or fire_at_will
     - move_state: `state` of hold_position, maneuver or roam
     - repeat, on_off, cloak: `enabled`
 
-    States, from fire_state to cloak, apply at once and leave the queue alone.
+    wait and the states, from fire_state to cloak, apply at once and leave the queue alone.
 
     To chain orders for a unit, such as several buildings, set `queue: true` on all but the first. Queueing an order the
-    unit already has cancels it. An order that names a unit you do not own fails for all its units.
+    unit already has cancels it. Units that have died are left out, and the result lists them in `skipped`; the others
+    carry out the order.
     """
 
     orders: Annotated[list[Order], Field(min_length=1, max_length=100)]

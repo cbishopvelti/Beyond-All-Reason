@@ -76,7 +76,8 @@ local function readTarget(order)
 		return nil, "target_id must be a unit ID"
 	end
 	if not Spring.GetUnitPosition(targetID) then
-		return nil, string.format("Target %d is not visible or does not exist", targetID)
+		return nil,
+			string.format("Target %d is not visible or does not exist. An attack can take x and z instead", targetID)
 	end
 	return { targetID }
 end
@@ -108,6 +109,14 @@ local function readFlag(order)
 		return nil, "enabled must be true or false"
 	end
 	return { order.enabled and 1 or 0 }
+end
+
+-- The engine's command toggles, so the synced half gives it only to units that are not in this state yet.
+local function readWait(order)
+	if order.enabled == nil then
+		return { 1 }
+	end
+	return readFlag(order)
 end
 
 ---@param states table<string, integer>
@@ -168,8 +177,7 @@ local COMMANDS = {
 	repair = { id = CMD.REPAIR, read = firstGiven({ target_id = readTarget }, readArea) },
 	reclaim = { id = CMD.RECLAIM, read = firstGiven({ target_id = readTarget, feature_id = readFeature }, readArea) },
 	resurrect = { id = CMD.RESURRECT, read = firstGiven({ feature_id = readFeature }, readArea) },
-	stop = { id = CMD.STOP, read = noParams },
-	wait = { id = CMD.WAIT, read = noParams },
+	wait = { id = CMD.WAIT, read = readWait, isState = true },
 	self_destruct = { id = CMD.SELFD, read = noParams },
 	fire_state = { id = CMD.FIRE_STATE, read = stateReader(FIRE_STATES), isState = true },
 	move_state = { id = CMD.MOVE_STATE, read = stateReader(MOVE_STATES), isState = true },
@@ -193,23 +201,40 @@ local function send(teamID, unitIDs, commandID, params, options)
 	}))
 end
 
----@return UnitID[]? unitIDs
----@return string? err
+---@param unitIDs UnitID[]
+---@return UnitID[] factories
+---@return UnitID[] others
+local function splitFactories(unitIDs)
+	local factories, others = {}, {}
+	for _, unitID in ipairs(unitIDs) do
+		local list = isFactoryByDefID[Spring.GetUnitDefID(unitID)] and factories or others
+		list[#list + 1] = unitID
+	end
+	return factories, others
+end
+
+---Units die while the client thinks, so the others carry out the order without them.
+---@return UnitID[]? living
+---@return UnitID[]|string skippedOrErr the units that are dead or not the team's, or why the order is bad
 local function readUnits(teamID, order)
 	local unitIDs = order.unit_ids
 	if type(unitIDs) ~= "table" or #unitIDs == 0 then
 		return nil, "unit_ids must be a list of at least one unit ID"
 	end
+	local living, skipped = {}, {}
 	for i = 1, #unitIDs do
 		local unitID = unitIDs[i]
 		if not isInteger(unitID) then
 			return nil, "unit_ids must hold unit IDs"
 		end
-		if Spring.GetUnitTeam(unitID) ~= teamID or Spring.GetUnitIsDead(unitID) then
-			return nil, string.format("Unit %d is not one of your living units", unitID)
-		end
+		local isLiving = Spring.GetUnitTeam(unitID) == teamID and not Spring.GetUnitIsDead(unitID)
+		local list = isLiving and living or skipped
+		list[#list + 1] = unitID
 	end
-	return unitIDs
+	if #living == 0 then
+		return nil, "None of these is one of your living units: " .. table.concat(skipped, ", ")
+	end
+	return living, skipped
 end
 
 ---@return UnitDefID? unitDefID
@@ -273,6 +298,33 @@ local function giveBuild(teamID, order, unitIDs)
 	return #makers
 end
 
+---@param isWaiting boolean
+local function sendWait(teamID, unitIDs, isWaiting)
+	send(teamID, unitIDs, CMD.WAIT, { isWaiting and 1 or 0 }, {})
+end
+
+---Puts units in a factory's queue, right behind the one under construction. They are made once, even on repeat.
+---@param teamID TeamID
+---@param factoryID UnitID
+---@param unitDefID UnitDefID
+---@param count integer
+local function produceFirst(teamID, factoryID, unitDefID, count)
+	local queue = Spring.GetFactoryCommands(factoryID, 1) or {}
+	local isWaiting = queue[1] ~= nil and queue[1].id == CMD.WAIT
+	-- a factory that waits would drop the unit under construction
+	if isWaiting then
+		sendWait(teamID, { factoryID }, false)
+	end
+	local params = { Spring.GetUnitIsBuilding(factoryID) and 1 or 0, -unitDefID, CMD.OPT_ALT + CMD.OPT_INTERNAL }
+	for _ = 1, count do
+		-- ctrl selects the queue of what the factory builds, and not the one that its new units get
+		send(teamID, { factoryID }, CMD.INSERT, params, { "alt", "ctrl" })
+	end
+	if isWaiting then
+		sendWait(teamID, { factoryID }, true)
+	end
+end
+
 ---@return integer? unitCount
 ---@return string? err
 local function giveProduce(teamID, order, unitIDs)
@@ -284,6 +336,12 @@ local function giveProduce(teamID, order, unitIDs)
 	if not isInteger(remaining) or remaining < 1 or remaining > MAX_PRODUCE then
 		return nil, "count must be a whole number from 1 to " .. MAX_PRODUCE
 	end
+	if order.first then
+		for _, factoryID in ipairs(makers) do
+			produceFirst(teamID, factoryID, unitDefID, remaining)
+		end
+		return #makers
+	end
 	for _, step in ipairs(PRODUCE_STEPS) do
 		while remaining >= step.count do
 			send(teamID, makers, -unitDefID, {}, step.options)
@@ -293,17 +351,27 @@ local function giveProduce(teamID, order, unitIDs)
 	return #makers
 end
 
+---@return integer unitCount
+local function giveStop(teamID, unitIDs)
+	BuildSites.Forget(unitIDs)
+	local factories, others = splitFactories(unitIDs)
+	if factories[1] then
+		-- the engine's stop leaves a factory's queue as it is, and a factory that waits goes on waiting
+		sendWait(teamID, factories, false)
+		send(teamID, factories, GameCMD.STOP_PRODUCTION, {}, {})
+	end
+	if others[1] then
+		send(teamID, others, CMD.STOP, {}, {})
+	end
+	return #unitIDs
+end
+
 ---@return integer? unitCount
 ---@return string? err
-local function giveOrder(teamID, order)
-	if type(order) ~= "table" then
-		return nil, "An order must be an object"
-	end
-	local unitIDs, err = readUnits(teamID, order)
-	if not unitIDs then
-		return nil, err
-	end
-	if order.command == "build" then
+local function giveToUnits(teamID, order, unitIDs)
+	if order.command == "stop" then
+		return giveStop(teamID, unitIDs)
+	elseif order.command == "build" then
 		return giveBuild(teamID, order, unitIDs)
 	elseif order.command == "produce" then
 		return giveProduce(teamID, order, unitIDs)
@@ -325,6 +393,21 @@ local function giveOrder(teamID, order)
 	return #unitIDs
 end
 
+---@param teamID TeamID
+---@param order any
+---@return table result
+local function giveOrder(teamID, order)
+	if type(order) ~= "table" then
+		return { ok = false, error = "An order must be an object" }
+	end
+	local unitIDs, skipped = readUnits(teamID, order)
+	if not unitIDs then
+		return { ok = false, error = skipped }
+	end
+	local unitCount, err = giveToUnits(teamID, order, unitIDs)
+	return { ok = unitCount ~= nil, units = unitCount, error = err, skipped = skipped[1] and skipped or nil }
+end
+
 local Orders = {}
 
 ---@param teamID TeamID
@@ -341,8 +424,7 @@ function Orders.give_orders(teamID, params)
 	end
 	local results = {}
 	for i = 1, #orders do
-		local unitCount, err = giveOrder(teamID, orders[i])
-		results[i] = { ok = unitCount ~= nil, units = unitCount, error = err }
+		results[i] = giveOrder(teamID, orders[i])
 	end
 	return { results = results }
 end

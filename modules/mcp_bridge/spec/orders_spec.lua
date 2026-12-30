@@ -25,19 +25,22 @@ local CMD = {
 	MOVE_STATE = 50,
 	REPEAT = 115,
 	ONOFF = 85,
+	INSERT = 1,
+	OPT_ALT = 128,
+	OPT_INTERNAL = 8,
 }
-local WANT_CLOAK = 37382
+local WANT_CLOAK, STOP_PRODUCTION = 37382, 37383
 
 describe("MCP bridge orders", function()
 	local orders ---@type table<string, fun(teamID: integer, params: table): table?, string?>
 	local OrderMessage ---@type table
 	local given ---@type table[]
 	local units ---@type table<integer, { team: integer, def: integer }>
-	local blocked, frame ---@type boolean, integer
+	local blocked, frame, isBuilding ---@type boolean, integer, boolean
 	local queue ---@type table[] what the simulation holds for every unit
 
 	before_each(function()
-		given, blocked, frame, queue = {}, false, 100, {}
+		given, blocked, frame, queue, isBuilding = {}, false, 100, {}, false
 		units = {
 			[11] = { team = MY_TEAM, def = BUILDER },
 			[12] = { team = MY_TEAM, def = FACTORY },
@@ -46,7 +49,7 @@ describe("MCP bridge orders", function()
 		}
 		local env = SpecEnv.new({
 			CMD = CMD,
-			GameCMD = { WANT_CLOAK = WANT_CLOAK },
+			GameCMD = { WANT_CLOAK = WANT_CLOAK, STOP_PRODUCTION = STOP_PRODUCTION },
 			BAR = { Utilities = { GetFootprintSize = BuildFunctions.GetFootprintSize } },
 			Game = { gameSpeed = 30, maxUnits = MAX_UNITS, mapSizeX = 4096, mapSizeZ = 2048 },
 			UnitDefs = {
@@ -69,8 +72,14 @@ describe("MCP bridge orders", function()
 				GetUnitCommands = function()
 					return queue
 				end,
-				GetUnitIsDead = function()
-					return false
+				GetFactoryCommands = function()
+					return queue
+				end,
+				GetUnitIsBuilding = function()
+					return isBuilding and 99 or nil
+				end,
+				GetUnitIsDead = function(unitID)
+					return units[unitID].isDead or false
 				end,
 				GetUnitPosition = function(unitID)
 					return units[unitID] and 1
@@ -133,6 +142,45 @@ describe("MCP bridge orders", function()
 		end
 	end)
 
+	it("skips units that have died and says which", function()
+		units[14] = { team = MY_TEAM, def = TANK, isDead = true }
+		local result = give({ unit_ids = { 99, 13, 14, 21 }, command = "stop" })
+		assert.same({ ok = true, units = 1, skipped = { 99, 14, 21 } }, result)
+		assert.same({ { { 13 }, CMD.STOP, {}, {} } }, given)
+	end)
+
+	it("tells units to wait or to carry on, and leaves their queue alone", function()
+		give({ unit_ids = { 13 }, command = "wait" })
+		give({ unit_ids = { 13 }, command = "wait", enabled = false, queue = true })
+		assert.is_false(give({ unit_ids = { 13 }, command = "wait", enabled = "no" }).ok)
+		assert.same({ { { 13 }, CMD.WAIT, { 1 }, {} }, { { 13 }, CMD.WAIT, { 0 }, {} } }, given)
+	end)
+
+	it("clears what a factory produces when it is told to stop", function()
+		assert.equal(2, give({ unit_ids = { 12, 13 }, command = "stop" }).units)
+		assert.same({
+			{ { 12 }, CMD.WAIT, { 0 }, {} },
+			{ { 12 }, STOP_PRODUCTION, {}, {} },
+			{ { 13 }, CMD.STOP, {}, {} },
+		}, given)
+	end)
+
+	it("puts an urgent unit behind the one under construction, also in a factory that waits", function()
+		local function produce()
+			given = {}
+			give({ unit_ids = { 12 }, command = "produce", name = "armstump", first = true })
+			return given
+		end
+		local function insertAt(position)
+			return { { 12 }, CMD.INSERT, { position, -TANK, 136 }, { "alt", "ctrl" } }
+		end
+		assert.same({ insertAt(0) }, produce())
+		isBuilding = true
+		assert.same({ insertAt(1) }, produce())
+		queue = { { id = CMD.WAIT, params = {} } }
+		assert.same({ { { 12 }, CMD.WAIT, { 0 }, {} }, insertAt(1), { { 12 }, CMD.WAIT, { 1 }, {} } }, produce())
+	end)
+
 	it("gives a build order to the units that can carry it out, on the build grid", function()
 		local result =
 			give({ unit_ids = { 11, 13 }, command = "build", name = "armsolar", x = 105, z = 205, facing = 2 })
@@ -188,7 +236,7 @@ describe("MCP bridge orders", function()
 	it("refuses a bad order without giving anything", function()
 		for _, order in ipairs({
 			{ unit_ids = { 21 }, command = "stop" },
-			{ unit_ids = { 13, 99 }, command = "stop" },
+			{ unit_ids = { 21, 99 }, command = "stop" },
 			{ unit_ids = {}, command = "stop" },
 			{ unit_ids = { 13 }, command = "dance" },
 			{ unit_ids = { 13 }, command = "move", x = 5000, z = 1 },
