@@ -7,7 +7,7 @@ against the game; the models give the LLM a schema and catch mistakes that need 
 from __future__ import annotations
 
 import inspect
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from mcp.types import Tool, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
@@ -57,7 +57,7 @@ class GetGuide(Params):
 class GetMap(Params):
     """The map: size in elmos, terrain, wind, your start position, and where metal spots and geothermal vents are.
 
-    Metal spots limit your economy. One without `occupied_by` looks free.
+    Metal spots limit your economy. Spots are `[x, z]`, grouped by who holds them.
     """
 
 
@@ -66,11 +66,14 @@ class ListTeams(Params):
 
 
 class ListUnits(Params):
-    """Units you can see, optionally by owner, kind, name or area.
+    """Units you can see, gathered into areas, optionally by owner, kind, name or place.
 
-    `x`, `z` and `radius` go together. `health` and `build_progress` run from 0 to 1. An enemy known only from radar
-    has `radar: true` and no `name`. Enemy buildings that you saw earlier and cannot see now are listed too, with
-    `last_seen` in game seconds, and `max_range` in elmos when armed: they may be gone. To attack one, give its `x` and `z`.
+    An area has its centre, and `units` by name: IDs for your factories and mobile units, counts for the rest, `unknown`
+    for enemies seen only on radar. Its `health` is the mean, from 0 to 1, left out when full.
+    `remembered` are enemy buildings that you saw earlier and cannot see now: they may be gone. `remembered_armed` has
+    the range of the armed ones in elmos, and their places as `[x, z, last_seen]`. To attack one, give its `x` and `z`.
+
+    Rows for single units cost far more to read, so ask for them only with a filter. `x`, `z` and `radius` go together.
     """
 
     scope: Annotated[Literal["own", "ally", "enemy"] | None, Field(description="Default own")] = None
@@ -79,7 +82,11 @@ class ListUnits(Params):
     x: X | None = None
     z: Z | None = None
     radius: Radius | None = None
-    limit: Annotated[int | None, Field(ge=1, le=500, description="Default 100")] = None
+    detail: Annotated[
+        Literal["areas", "ids", "units"] | None,
+        Field(description="Default areas. ids: areas with the ID of every unit. units: a row for each unit"),
+    ] = None
+    limit: Annotated[int | None, Field(ge=1, le=500, description="Areas or units. Default 100")] = None
 
 
 class GetUnit(Params):
@@ -115,12 +122,19 @@ class FindBuildPosition(Params):
 
 
 class ListFeatures(Params):
-    """Wrecks, rocks and trees in an area, with the metal and energy that reclaiming them gives."""
+    """Wrecks, rocks and trees near a place, with the metal and energy that reclaiming them gives.
+
+    They are gathered into circles, whose `x`, `z` and `radius` a reclaim or resurrect order takes. `wrecks` are the
+    units that can be resurrected.
+    """
 
     x: X
     z: Z
     radius: Radius
-    limit: Annotated[int | None, Field(ge=1, description="Default 50")] = None
+    detail: Annotated[
+        Literal["areas", "features"] | None, Field(description="Default areas. features: a row for each, with its ID")
+    ] = None
+    limit: Annotated[int | None, Field(ge=1, description="Areas or features. Default 50")] = None
 
 
 class Order(Params):
@@ -168,7 +182,10 @@ class Order(Params):
 
 
 class GiveOrders(Params):
-    """Give orders to your units, up to 100 in a call. Each gets its own result, in the same sequence.
+    """Give orders to your units, up to 100 in a call.
+
+    `done` counts the orders that all their units carry out. `others` lists the rest by their position in the call,
+    the first being 1.
 
     Fields that each command needs:
     - move, fight, patrol: `x`, `z`. `fight` moves and attacks what it meets on the way.
@@ -230,10 +247,11 @@ class SetGameSpeed(Params):
 class WaitForUpdate(Params):
     """Wait for the next update about the game, and return it.
 
-    Returns at once if something happened since you last called. An update has the `summary` that get_summary gives,
-    and all `events` since the previous update, oldest first. It has a `seat` when your team has changed. Call this
-    whenever you have nothing left to do, and keep calling it until a game_over event. If it times out, `problem` says
-    why you cannot play, if you cannot.
+    Returns at once if something happened since you last called. The first update has the `summary` that get_summary
+    gives. Later ones have `changes`: what differs from the update before, with the new number of each type of unit that
+    changed. `expense` is only given when it is less than `pull`. `events` in one area are merged, with the place and
+    time of the first. An update has a `seat` when your team has changed. Call this whenever you have nothing left to do,
+    and keep calling it until a game_over event. If it times out, `problem` says why you cannot play, if you cannot.
 
     An under_attack or unit_destroyed event names the `attackers` that you can identify. A factory_blocked event means
     that `blocked_by`, a new unit, cannot leave the factory: move it, or reclaim the building in its way.
@@ -266,8 +284,29 @@ METHODS = QUERIES | ORDERS
 WAIT_FOR_UPDATE = "wait_for_update"
 
 
+def shorten_schema(schema: Any) -> Any:
+    """Without what only repeats the parameters' names or says that an optional one may be null.
+
+    The LLM reads the tools again at every step.
+    """
+    if isinstance(schema, list):
+        return [shorten_schema(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    short = {}
+    for key, value in schema.items():
+        # Parameters may have the names of keywords, such as `name`.
+        if key in ("properties", "$defs"):
+            short[key] = {name: shorten_schema(item) for name, item in value.items()}
+        elif key == "anyOf" and {"type": "null"} in value and len(value) == 2:
+            short |= shorten_schema(next(item for item in value if item != {"type": "null"}))
+        elif key != "title" and not (key == "default" and value is None):
+            short[key] = shorten_schema(value)
+    return short
+
+
 def describe(name: str, params: type[Params]) -> Tool:
-    schema = params.model_json_schema()
+    schema = shorten_schema(params.model_json_schema())
     # The tool carries the docstring already.
     schema.pop("description", None)
     return Tool(

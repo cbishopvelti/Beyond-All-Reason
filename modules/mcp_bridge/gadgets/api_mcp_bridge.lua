@@ -64,6 +64,9 @@ local GAME_SPEED = Game.gameSpeed
 local GAIA_TEAM_ID = Spring.GetGaiaTeamID()
 local RESOURCES = { "metal", "energy" }
 
+-- An enemy that comes back into sight sooner than this is not news.
+local RESPOTTED_AFTER = 180 * GAME_SPEED
+
 -- Ways in which the team's own units go that are no loss: it reclaimed or cancelled them, left them unfinished, or built
 -- a better one in their place, for which Lua code removes the old one.
 local PLANNED_DEATHS = {}
@@ -92,6 +95,7 @@ local EVENT_CALLINS = {
 ---@field updates McpUpdates
 ---@field factoryExits McpFactoryExits
 ---@field wasIdle table<UnitID, boolean>
+---@field lastSpotted table<UnitID, integer> frame at which an enemy last came into sight
 ---@field isGameOverSent boolean
 
 local views = {} ---@type table<TeamID, McpTeamView>
@@ -149,6 +153,7 @@ local function newView(seat)
 		updates = updates,
 		factoryExits = FactoryExits.new(),
 		wasIdle = {},
+		lastSpotted = {},
 		isGameOverSent = false,
 	}
 end
@@ -406,6 +411,7 @@ function gadget:UnitDestroyed(unitID, _, unitTeam, attackerID, _, attackerTeam, 
 			recordUnitAs(view, "enemy_destroyed", unitID)
 			EnemyMemory.Forget(teamID, unitID)
 		end
+		view.lastSpotted[unitID] = nil
 	end
 end
 
@@ -415,10 +421,16 @@ function gadget:UnitDamaged(unitID, _, unitTeam, _, _, _, _, attackerID, _, atta
 	end
 end
 
-function gadget:UnitEnteredLos(unitID, unitTeam, allyTeamID)
+function gadget:UnitEnteredLos(unitID, unitTeam, allyTeamID, unitDefID)
+	local frame = Spring.GetGameFrame()
+	local isBuilding = UnitDefs[unitDefID].speed == 0
 	for _, view in pairs(views) do
 		if view.allyTeamID == allyTeamID and isEnemy(view, unitTeam) then
-			recordUnitAs(view, "enemy_spotted", unitID)
+			local lastSpotted = view.lastSpotted[unitID]
+			view.lastSpotted[unitID] = frame
+			if not lastSpotted or (not isBuilding and frame - lastSpotted >= RESPOTTED_AFTER) then
+				recordUnitAs(view, "enemy_spotted", unitID)
+			end
 			CallAsTeam(view.access, EnemyMemory.See, view.seat.teamID, unitID)
 		end
 	end

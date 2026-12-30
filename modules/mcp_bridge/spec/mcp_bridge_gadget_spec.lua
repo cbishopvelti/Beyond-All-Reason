@@ -14,6 +14,7 @@ describe("MCP Bridge gadget", function()
 	local idle ---@type table<integer, boolean>
 	local readAs ---@type integer? the team that CallAsTeam runs for
 	local given ---@type table[]
+	local frame ---@type integer
 	local players ---@type table<integer, { spectator: boolean, team: integer }>
 	local env ---@type table
 
@@ -60,7 +61,7 @@ describe("MCP Bridge gadget", function()
 			UnitDefs = {
 				[BUILDER] = { name = "armck" },
 				[TANK] = { name = "armstump", speed = 80 },
-				[TURRET] = { name = "armllt" },
+				[TURRET] = { name = "armllt", speed = 0 },
 				[FACTORY] = { name = "armvp", isFactory = true, xsize = 12, zsize = 12 },
 			},
 			includes = {
@@ -119,7 +120,7 @@ describe("MCP Bridge gadget", function()
 					return a == b
 				end,
 				GetGameFrame = function()
-					return 300
+					return frame
 				end,
 				GetTeamResources = function()
 					return 500, 1000
@@ -183,8 +184,8 @@ describe("MCP Bridge gadget", function()
 
 	---@return table<integer, string[]> names of the events that each client got
 	local function eventsByClient()
-		for second = 11, 60 do
-			gadget:GameFrame(second * 30)
+		for second = 1, 50 do
+			gadget:GameFrame(frame + second * 30)
 		end
 		local events = {}
 		for _, delivery in ipairs(delivered) do
@@ -199,6 +200,7 @@ describe("MCP Bridge gadget", function()
 	before_each(function()
 		seats = { { seatID = 1, teamID = RED, clientID = 51 }, { seatID = 2, teamID = BLUE, clientID = 52 } }
 		requests, delivered, idle, given = {}, {}, {}, {}
+		frame = 300
 		players = { [0] = { spectator = false, team = HUMAN_TEAM } }
 		units = {
 			[11] = { team = RED, def = BUILDER, seenBy = {} },
@@ -272,6 +274,24 @@ describe("MCP Bridge gadget", function()
 				[51] = { "under_attack", "unit_destroyed" },
 				[52] = { "unit_finished", "enemy_destroyed", "unit_destroyed", "enemy_spotted" },
 			}, eventsByClient())
+		end)
+
+		it("reports an enemy that comes back into sight only after a while, and a building only once", function()
+			start(false)
+			gadget:Update()
+			units[21].seenBy = { [RED] = true }
+			units[22] = { team = BLUE, def = TURRET, seenBy = { [RED] = true } }
+			local function countSpotted()
+				delivered = {}
+				gadget:UnitEnteredLos(21, BLUE, RED + 10, TANK)
+				gadget:UnitEnteredLos(22, BLUE, RED + 10, TURRET)
+				return #eventsByClient()[51]
+			end
+			assert.equal(2, countSpotted())
+			frame = frame + 100 * 30
+			assert.equal(0, countSpotted())
+			frame = frame + 180 * 30
+			assert.equal(1, countSpotted())
 		end)
 
 		it("names an attacker that the team sees or remembers, and no other", function()

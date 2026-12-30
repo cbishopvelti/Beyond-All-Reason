@@ -37,6 +37,7 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 | `unit_kinds.lua` | Sorts unit types into kinds, and tells which need orders |
 | `build_sites.lua` | Where buildings are queued, so that new ones do not cancel them |
 | `enemy_memory.lua` | The enemy buildings that a team saw and cannot see now |
+| `areas.lua` | Gathers units and features into areas |
 | `factory_exits.lua` | Finds factories with a unit that does not get out |
 | `updates.lua` | When an update is sent, and the events it carries |
 
@@ -150,7 +151,7 @@ the same area merge until they are sent, and `count` says how many there were.
 | `unit_idle` | `unit_id`, `name`, `x`, `z`: a builder or factory with an empty queue. Left out if it has orders again |
 | `factory_blocked` | `unit_id`, `name`, `x`, `z`, `blocked_by` (`unit_id`, `name`): a unit has stood in the factory for 10 seconds. Sent once for each such unit |
 | `under_attack` | `x`, `z`, `count`, `names`, `attackers`, `unknown_attacker`: own units damaged near a point |
-| `enemy_spotted` | `unit_id`, `name`, `x`, `z`, `count` |
+| `enemy_spotted` | `unit_id`, `name`, `x`, `z`, `count`: not one that was in sight less than 3 minutes before, and a building only once |
 | `enemy_destroyed` | `unit_id`, `name`, `x`, `z`, `count`: only when the team could see it |
 | `resource_low` | `resource`: `metal` or `energy` has run out |
 | `resource_full` | `resource`: storage is full and income is wasted |
@@ -158,6 +159,8 @@ the same area merge until they are sent, and `count` says how many there were.
 `attackers` lists up to 10 enemies that did it, each with `unit_id`, `name`, `x` and `z`, and is left out when there are
 none. It names only those that the team sees at that moment, or remembers as buildings; `unknown_attacker` is `true` when
 there were others.
+
+The server shortens updates for the LLM: see its [README](../../tools/mcp_server/README.md#updates).
 
 Defaults: `interval_seconds` 30, `min_gap_seconds` 10, `wake_on` `game_start`, `game_over`, `under_attack`,
 `unit_idle`, `unit_destroyed`, `factory_blocked`. An `under_attack` that hit only unarmed buildings and economy wakes from
@@ -167,7 +170,8 @@ its third hit on.
 
 Positions are `x` and `z` in elmos, from the north-west corner. `name` is a unit's internal name (`armcom`), and
 `title` its display name. An omitted optional value is absent, never `null`. Lists that hit `limit` set `truncated`.
-Non-integers are rounded to at most 2 decimals.
+Positions are rounded to whole elmos,
+and other non-integers to at most 2 decimals.
 
 A unit has one `kind`: `factory`; `economy`, a building that makes energy or metal; `builder`, commanders and
 construction turrets included; `combat`, anything else that is armed or moves; or `building`, the rest. Construction
@@ -179,17 +183,14 @@ turrets find their own work, so they are never reported idle.
 | --- | --- | --- |
 | `get_summary` | | `frame`, `time`, `paused`, `speed`, `started`, `over`, `team_id`, `faction`, `metal` and `energy` (each `current`, `storage`, `income`, `expense`, `pull`), `own_units` (`{name: count}`), `under_construction` (count), `idle_builders` and `idle_factories` (unit ID lists), `visible_enemies` (`{name: count}`, with radar contacts under `unknown`), `remembered_enemies` (`{name: count}`, buildings seen earlier and not visible now), `wind` |
 | `get_guide` | | `win_condition` of this match, `guide` (text), `siege_ranges` (the team's own) and `enemy_defence_ranges` (each `{name: range}`, absent while the faction is unknown) |
-| `get_map` | | `name`, `width`, `height`, `min_ground`, `max_ground`, `water` (boolean), `wind_min`, `wind_max`, `tidal`, `start_position` (`x`, `z`), `metal_map` (true where metal is everywhere, and `metal_spots` is empty), `metal_spots` and `geo_spots` (each a list of `x`, `z`, `occupied_by`: `own`, `ally`, `enemy` or absent) |
+| `get_map` | | `name`, `width`, `height`, `min_ground`, `max_ground`, `water` (boolean), `wind_min`, `wind_max`, `tidal`, `start_position` (`x`, `z`), `metal_map` (true where metal is everywhere, and `metal_spots` is empty), `metal_spots` and `geo_spots` (each `[x, z]` pairs under `free`, `own`, `ally` or `enemy`, by who holds the spot; an empty one is absent) |
 | `list_teams` | | `teams`: `team_id`, `ally_team_id`, `relation` (`self`, `ally`, `enemy`), `faction`, `is_ai`, `dead`, `name` |
-| `list_units` | `scope` (`own`, `ally`, `enemy`; default `own`), `kind` (`builder`, `factory`, `combat`, `building`, `economy`), `name`, `x`, `z`, `radius`, `limit` (default 100, max 500) | `units`: `unit_id`, `name`, `team_id`, `x`, `z`, `health` (0 to 1), `build_progress` when unfinished, `order` (current command, own units only); `total`, `truncated`. An enemy known only from radar has `radar: true` and no `name`. `enemy` also lists the buildings that the team saw earlier and cannot see now: `unit_id`, `name`, `x`, `z`, `max_range` when it is armed, and `last_seen` (game seconds) |
-| `get_unit` | `unit_id` | A `list_units` row plus `title`, `max_health`, `orders` (`command`, target or position), `build_options` (names), `fire_state`, `move_state`, `repeat`, as far as the team may see |
+| `list_units` | `scope` (`own`, `ally`, `enemy`; default `own`), `kind` (`builder`, `factory`, `combat`, `building`, `economy`), `name`, `x`, `z`, `radius`, `detail` (`areas`, `ids`, `units`; default `areas`), `limit` (of areas or units; default 100, max 500) | `areas` or `units`, as [below](#lists-of-units); `total` (units), `truncated` |
+| `get_unit` | `unit_id` | A row of `units` plus `title`, `max_health`, `orders` (`command`, target or position), `build_options` (names), `fire_state`, `move_state`, `repeat`, as far as the team may see |
 | `get_unit_type` | `name` | `name`, `title`, `description`, `metal_cost`, `energy_cost`, `build_time`, `health`, `speed`, `sight`, `radar`, `build_power`, `build_range`, `metal_make`, `energy_make`, `max_range`, `dps` (without D-guns and paralyzers), `targets_air` (boolean), `kind`, `tech_level`, `footprint` (`x`, `z`), `build_options` |
 | `list_build_options` | `unit_id` | `options`: `name`, `title`, `kind`, `metal_cost`, `energy_cost`, `tech_level` |
 | `find_build_position` | `name`, `x`, `z`, `radius` (default 600, max 2000), `facing` (0 to 3, default 0) | `x`, `z`, `facing` of the nearest legal position that overlaps no building your builders have queued. Extractors go to the nearest free spot |
-| `list_features` | `x`, `z`, `radius`, `limit` (default 50) | `features`: `feature_id`, `name`, `x`, `z`, `metal`, `energy`, `resurrectable` (unit name); `total`, `truncated` |
-
-A remembered building stays listed until the team sees its place without it, so it may have been destroyed. The memory
-begins when a client first gets the team.
+| `list_features` | `x`, `z`, `radius`, `detail` (`areas`, `features`; default `areas`), `limit` (of areas or features; default 50, max 500) | `areas`: `x`, `z` and `radius` of a circle around the features, `count`, `metal`, `energy`, `wrecks` (`{name: count}` of the units that can be resurrected). Or `features`: `feature_id`, `name`, `x`, `z`, `metal`, `energy`, `resurrectable` (unit name). `total` (features), `truncated` |
 
 #### The strategy guide
 
@@ -237,6 +238,31 @@ order fails only when no other is left.
 | `fire_state` | `state`: `hold_fire`, `return_fire`, `fire_at_will` |
 | `move_state` | `state`: `hold_position`, `maneuver`, `roam` |
 | `repeat`, `on_off`, `cloak` | `enabled` (boolean) |
+
+### Lists of units
+
+By default `list_units` gathers units within about 1000 elmos into areas, the largest first, or the nearest first when
+`x`, `z` and `radius` are given:
+
+| Field of an area | Meaning |
+| --- | --- |
+| `x`, `z` | The centre of its units |
+| `units` | `{name: count}`, with radar contacts under `unknown`. Own factories and mobile units have a list of unit IDs instead of the count, and with `detail` `ids` every unit does |
+| `orders` | `{order: count}` for own finished factories and mobile units, `none` included |
+| `unfinished` | `{name: count}` of the units under construction, which `units` includes |
+| `health` | The mean, 0 to 1, left out when it rounds to 1 |
+| `remembered` | Like `units`, for the enemy buildings that the team saw earlier and cannot see now |
+
+`remembered_armed`, next to `areas`, is `{name: {max_range, places}}` for the armed ones of those buildings. Each place
+is `[x, z, last_seen]`, the last in game seconds.
+
+With `detail` `units`, each unit is a row in `units`: `unit_id`, `name`, `team_id` (left out for own units), `x`, `z`,
+`health` (0 to 1, left out at full health), `build_progress` when unfinished, and `order` (current command, own units
+only). An enemy known only from radar has `radar: true` and no `name`. A remembered building has `unit_id`, `name`, `x`,
+`z`, `max_range` when it is armed, and `last_seen`.
+
+A remembered building stays listed until the team sees its place without it, so it may have been destroyed. The memory
+begins when a client first gets the team.
 
 ## Text from the game
 
