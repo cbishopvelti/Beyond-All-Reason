@@ -69,7 +69,7 @@ Updates.__index = Updates
 function Updates.new(callbacks)
 	local self = setmetatable({
 		callbacks = callbacks,
-		settings = { interval_seconds = 30, min_gap_seconds = 10, wake_on = {} },
+		settings = { interval_seconds = 60, min_gap_seconds = 20, wake_on = {} },
 		resourceStates = {},
 		lastSentFrame = 0,
 	}, Updates)

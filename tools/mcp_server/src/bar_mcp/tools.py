@@ -66,6 +66,15 @@ class Params(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class ActingParams(Params):
+    """Parameters of a tool after which the LLM mostly has nothing to do but wait."""
+
+    then_wait: Annotated[
+        bool | None,
+        Field(description="true: then wait as wait_for_update does, and return the update too. Saves that call"),
+    ] = None
+
+
 class GetSummary(Params):
     """The state of your team: resources, unit counts by name, idle builders and factories, visible enemies.
 
@@ -152,11 +161,7 @@ class ListBuildOptions(Params):
 
 
 class FindBuildPosition(Params):
-    """The nearest legal place for a building. Call it before a `build` order, and use the position it returns.
-
-    It avoids buildings already queued, so give each `build` order before you look for the next place.
-    Metal extractors go to the nearest free metal spot.
-    """
+    """The nearest legal place for a building, to know it beforehand. A `build` order finds the same place by itself."""
 
     name: UnitName
     x: X
@@ -221,7 +226,7 @@ class Order(Params):
     feature_id: int | None = None
     name: UnitName | None = None
     facing: Facing | None = None
-    count: Annotated[int | None, Field(ge=0, le=100, description="For produce, default 1. For stockpile, required")] = None
+    count: Annotated[int | None, Field(ge=0, le=100, description="For produce, or for build up to 20: default 1. For stockpile, required")] = None
     first: Annotated[bool | None, Field(description="For produce: ahead of the rest of the queue")] = None
     state: (
         Literal["hold_fire", "return_fire", "fire_at_will", "hold_position", "maneuver", "roam"] | None
@@ -229,11 +234,11 @@ class Order(Params):
     enabled: bool | None = None
 
 
-class GiveOrders(Params):
+class GiveOrders(ActingParams):
     """Give orders to your units, up to 100 in a call.
 
     `done` counts the orders that all their units carry out. `others` lists the rest by their position in the call,
-    the first being 1.
+    the first being 1. `places` has the `[x, z]` of buildings that went elsewhere than you asked, by the same position.
 
     Fields that each command needs:
     - move, fight, patrol: `x`, `z`. `fight` moves and attacks what it meets on the way.
@@ -243,7 +248,9 @@ class GiveOrders(Params):
     - reclaim: `target_id`, `feature_id`, or `x`, `z`, `radius`
     - resurrect: `feature_id`, or `x`, `z`, `radius`
     - unload: `x`, `z`, optional `radius` (default 100)
-    - build: `name`, `x`, `z`, optional `facing`. For builders.
+    - build: `name`, `x`, `z`, optional `count`, `radius` (default 600) and `facing`. For builders. Each building goes to
+      the nearest legal place within `radius` of `x`, `z`, clear of all that is queued, and an extractor to the nearest
+      free spot, so roughly the right position is enough. All `unit_ids` build it together.
     - produce: `name`, optional `count`. For factories; added to the end of the queue. `first: true` puts it right
       behind the unit under construction, for something urgent, and makes it once even if the factory repeats.
     - stockpile: `count`, how many missiles a silo or an anti-nuke keeps. It builds them by itself, and starts with its
@@ -361,7 +368,7 @@ class Reclaim(Params):
     radius: Radius
 
 
-class SetGroup(Params):
+class SetGroup(ActingParams):
     """Make or change a named group of your units, and give it standing orders that it follows by itself.
 
     Use this for whatever should happen faster than you can react, or again and again: each saves you many calls.
@@ -421,10 +428,10 @@ class SetUpdates(Params):
     """Change when you get an update about the game. Returns the settings now in force."""
 
     interval_seconds: Annotated[
-        float | None, Field(ge=5, le=600, description="Game seconds between scheduled updates. Starts at 30")
+        float | None, Field(ge=5, le=600, description="Game seconds between scheduled updates. Starts at 60")
     ] = None
     min_gap_seconds: Annotated[
-        float | None, Field(ge=1, le=120, description="Least seconds between two updates. Starts at 10")
+        float | None, Field(ge=1, le=120, description="Least seconds between two updates. Starts at 20")
     ] = None
     wake_on: Annotated[
         list[EventName] | None,
@@ -474,9 +481,10 @@ class WaitForUpdate(Params):
     """
 
     timeout_seconds: Annotated[
-        float,
-        Field(gt=0, description=f"Return without an update after this many real seconds, at most {MAX_WAIT_SECONDS}"),
-    ] = 50
+        float | None,
+        Field(gt=0, description=f"Return without an update after this many real seconds, at most {MAX_WAIT_SECONDS}. "
+              "Mostly best left out"),
+    ] = None
 
 
 QUERIES: dict[str, type[Params]] = {

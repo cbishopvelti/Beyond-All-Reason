@@ -10,6 +10,7 @@ from test_bridge import call
 
 from bar_mcp import chats, server
 from bar_mcp.chats import ChatServer
+from bar_mcp.game import Seat
 
 
 @pytest.fixture(autouse=True)
@@ -163,6 +164,26 @@ def test_a_chat_leaves_when_told_or_when_silent(monkeypatch):
             await green.send(update(time=1))
             assert (await call(client, "wait_for_update", player="green"))["summary"] == {"time": 1}
             assert "Call join again" in await call(client, "get_map", player="blue")
+        game.server.close()
+
+    asyncio.run(scenario())
+
+
+def test_a_wait_is_long_only_for_a_chat_alone_in_a_match():
+    async def scenario():
+        game = await FakeGame.start()
+        server = ChatServer(game.port)
+        playing = asyncio.create_task(server.play())
+        async with Client(server) as client:
+            await join(client, game, None, name="red")
+            red = server._players["red"].game
+            assert server._choose_wait(red) == chats.SHARED_WAIT_SECONDS
+            red.inbox.set_seat(Seat("match 1", "Test", 1, "Red"))
+            assert server._choose_wait(red) > chats.SHARED_WAIT_SECONDS
+            await join(client, game, 2, name="blue")
+            assert server._choose_wait(red) == chats.SHARED_WAIT_SECONDS
+        playing.cancel()
+        await asyncio.gather(playing, return_exceptions=True)
         game.server.close()
 
     asyncio.run(scenario())

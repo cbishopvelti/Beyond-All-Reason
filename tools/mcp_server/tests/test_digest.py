@@ -130,3 +130,12 @@ def test_orders_that_worked_are_only_counted():
         "others": [{"order": 2, **failed}, {"order": 3, **partly}],
     }
     assert digest_order_results({"results": [fine]}, orders[:1]) == {"done": 1}
+
+
+def test_an_order_tells_where_buildings_go_only_if_that_is_news():
+    orders = [{"unit_ids": [1], "command": "build", "x": 100, "z": 200, **more} for more in ({}, {}, {"count": 2})]
+    results = [{"ok": True, "units": 1, "places": places} for places in ([[112, 208]], [[400, 200]], [[96, 200], [160, 200]])]
+    assert digest_order_results({"results": results}, orders) == {
+        "done": 3,
+        "places": {"2": [[400, 200]], "3": [[96, 200], [160, 200]]},
+    }

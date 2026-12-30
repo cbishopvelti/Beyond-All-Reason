@@ -22,8 +22,9 @@ Before the match starts, say that you are ready and end your turn. Do not wait f
 You play this AI on your own, and you play to win. Do not ask the player what to do.
 Once the match has started, call get_guide and follow it. Then call get_summary, get_map and list_teams.
 Keep builders and factories busy by queueing several orders at once.
+Take few steps: make calls that do not need each other side by side, and give all orders in one call with then_wait.
 Leave what must happen fast or again and again to set_group: a group follows its standing orders without you.
-Whenever you have nothing left to do, call wait_for_update. Keep going until a game_over event.
+Whenever you have nothing left to do, wait for the next update. Keep going until a game_over event.
 Before the match starts, wait for it with wait_for_update.]],
 }
 

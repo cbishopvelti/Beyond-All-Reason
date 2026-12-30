@@ -21,6 +21,7 @@ describe("MCP bridge updates", function()
 				sent[#sent + 1] = message
 			end,
 		})
+		updates:configure({ interval_seconds = 30, min_gap_seconds = 10 })
 	end)
 
 	local function runTo(lastSecond, firstSecond)

@@ -241,7 +241,7 @@ describe("MCP Bridge gadget", function()
 
 	---@return table<integer, string[]> names of the events that each client got
 	local function eventsByClient()
-		for second = 1, 50 do
+		for second = 1, 70 do
 			gadget:GameFrame(frame + second * 30)
 		end
 		local events = {}
@@ -355,7 +355,7 @@ describe("MCP Bridge gadget", function()
 			assert.is_nil(eventsByClient()[51])
 			assert.is_table(eventsByClient()[52])
 			env.Script.LuaUI.McpDeliver = deliver
-			frame = frame + 50 * 30
+			frame = frame + 70 * 30
 			gadget:UnitFinished(12, TANK, RED)
 			assert.same({ "unit_finished" }, eventsByClient()[51])
 		end)
@@ -491,6 +491,7 @@ describe("MCP Bridge gadget", function()
 			assert.same({}, eventsByClient()[51])
 			seats[1].seatID = 3
 			gadget:Update()
+			frame = frame + 70 * 30
 			gadget:UnitDestroyed(12, TANK, RED, 21, TANK, BLUE, DEATHS.Reclaimed)
 			gadget:UnitDestroyed(11, BUILDER, RED, nil, nil, nil, DEATHS.SelfD)
 			assert.same({ "unit_destroyed", "unit_destroyed" }, eventsByClient()[51])

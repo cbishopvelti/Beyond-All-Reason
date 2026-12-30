@@ -78,6 +78,12 @@ local function getDamagePerSecond(unitDef)
 end
 
 ---@param unitDef UnitDef
+---@return integer
+local function getTechLevel(unitDef)
+	return tonumber(unitDef.customParams.techlevel) or 1
+end
+
+---@param unitDef UnitDef
 ---@return number range at which it hits anything but aircraft, 0 when it cannot; without weapons that must be stocked
 local function getSurfaceRange(unitDef)
 	local range = 0
@@ -94,6 +100,7 @@ end
 
 return {
 	GetKind = getKind,
+	GetTechLevel = getTechLevel,
 	NeedsOrders = needsOrders,
 	GetDamagePerSecond = getDamagePerSecond,
 	IsGun = isGun,
