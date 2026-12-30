@@ -1,4 +1,5 @@
 local SpecEnv = VFS.Include("spec/support/spec_env.lua")
+local BuildFunctions = VFS.Include("common/springUtilities/buildFunctions.lua")
 
 local MY_TEAM, ENEMY_TEAM = 0, 1
 local BUILDER, FACTORY, SOLAR, TANK = 1, 2, 3, 4
@@ -33,9 +34,10 @@ describe("MCP bridge orders", function()
 	local commands ---@type string[]
 	local units ---@type table<integer, { team: integer, def: integer }>
 	local blocked, frame ---@type boolean, integer
+	local queue ---@type table[] what the simulation holds for every unit
 
 	before_each(function()
-		given, commands, blocked, frame = {}, {}, false, 100
+		given, commands, blocked, frame, queue = {}, {}, false, 100, {}
 		units = {
 			[11] = { team = MY_TEAM, def = BUILDER },
 			[12] = { team = MY_TEAM, def = FACTORY },
@@ -45,11 +47,13 @@ describe("MCP bridge orders", function()
 		local env = SpecEnv.new({
 			CMD = CMD,
 			GameCMD = { WANT_CLOAK = WANT_CLOAK },
-			Game = { maxUnits = MAX_UNITS, mapSizeX = 4096, mapSizeZ = 2048 },
+			WG = {},
+			BAR = { Utilities = { GetFootprintSize = BuildFunctions.GetFootprintSize } },
+			Game = { gameSpeed = 30, maxUnits = MAX_UNITS, mapSizeX = 4096, mapSizeZ = 2048 },
 			UnitDefs = {
 				[BUILDER] = { buildOptions = { SOLAR } },
 				[FACTORY] = { buildOptions = { TANK }, isFactory = true },
-				[SOLAR] = { buildOptions = {} },
+				[SOLAR] = { name = "armsolar", buildOptions = {}, xsize = 4, zsize = 4 },
 				[TANK] = { buildOptions = {} },
 			},
 			UnitDefNames = { armsolar = { id = SOLAR }, armstump = { id = TANK } },
@@ -65,6 +69,9 @@ describe("MCP bridge orders", function()
 				end,
 				GetUnitDefID = function(unitID)
 					return units[unitID].def
+				end,
+				GetUnitCommands = function()
+					return queue
 				end,
 				GetUnitIsDead = function()
 					return false
@@ -143,6 +150,32 @@ describe("MCP bridge orders", function()
 		assert.is_false(result.ok)
 		assert.is_truthy(result.error:find("find_build_position", 1, true))
 		assert.same({}, given)
+	end)
+
+	describe("queueing buildings", function()
+		local function build(x, queued)
+			return give({ unit_ids = { 11 }, command = "build", name = "armsolar", x = x, z = 160, queue = queued })
+		end
+
+		it("refuses one that overlaps a building in the queue", function()
+			queue = { { id = -SOLAR, params = { 160, 50, 160, 0 } } }
+			assert.is_false(build(176, true).ok)
+			assert.is_true(build(192, true).ok)
+			assert.equal(1, #given)
+		end)
+
+		it("remembers an order that the queue does not show yet, for a moment", function()
+			build(160, false)
+			assert.is_false(build(160, true).ok)
+			frame = frame + 300
+			assert.is_true(build(160, true).ok)
+		end)
+
+		it("forgets what a later order replaced", function()
+			build(160, false)
+			give({ unit_ids = { 11 }, command = "stop" })
+			assert.is_true(build(160, true).ok)
+		end)
 	end)
 
 	it("adds up the factory's steps to the count asked for", function()

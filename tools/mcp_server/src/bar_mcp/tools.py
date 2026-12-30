@@ -94,6 +94,7 @@ class ListBuildOptions(Params):
 class FindBuildPosition(Params):
     """The nearest legal place for a building. Call it before a `build` order, and use the position it returns.
 
+    It avoids buildings already queued, so give each `build` order before you look for the next place.
     Metal extractors go to the nearest free metal spot.
     """
 
@@ -176,8 +177,8 @@ class GiveOrders(Params):
 
     States, from fire_state to cloak, apply at once and leave the queue alone.
 
-    To chain orders for a unit, such as several buildings, set `queue: true` on all but the first. An order that names
-    a unit you do not own fails for all its units.
+    To chain orders for a unit, such as several buildings, set `queue: true` on all but the first. Queueing an order the
+    unit already has cancels it. An order that names a unit you do not own fails for all its units.
     """
 
     orders: Annotated[list[Order], Field(min_length=1, max_length=100)]

@@ -1,3 +1,4 @@
+local BuildFunctions = VFS.Include("common/springUtilities/buildFunctions.lua")
 local SpecEnv = require("spec/support/spec_env")
 
 local MY_TEAM, ALLY_TEAM, ENEMY_TEAM, GAIA_TEAM = 0, 1, 2, 3
@@ -188,7 +189,10 @@ describe("MCP queries", function()
 				[2] = makeWeaponDef({ type = "DGun", manualFire = true }),
 			},
 			FeatureDefs = { { name = "armstump_dead" } },
-			BAR = { Lava = { isLavaMap = false } },
+			BAR = {
+				Lava = { isLavaMap = false },
+				Utilities = { GetFootprintSize = BuildFunctions.GetFootprintSize },
+			},
 			gl = {
 				GetMapRendering = function()
 					return false
@@ -698,6 +702,21 @@ describe("MCP queries", function()
 
 			assert.are.same({ x = 508, z = 100, facing = 0 }, position)
 			assert.is_nil(queries.find_build_position({ name = "armmex", x = 100, z = 100, radius = 300 }))
+		end)
+
+		it("avoids buildings that a builder has queued", function()
+			addUnit(1, COMMANDER, MY_TEAM, {
+				queue = {
+					{ id = -SOLAR, params = { 160, 0, 160, 0 } },
+					{ id = -EXTRACTOR, params = { 100, 0, 100, 0 } },
+				},
+			})
+
+			local solar = queries.find_build_position({ name = "armsolar", x = 160, z = 160 })
+			local extractor = queries.find_build_position({ name = "armmex", x = 100, z = 100 })
+
+			assert.is_true(math.abs(solar.x - 160) >= 32 or math.abs(solar.z - 160) >= 48)
+			assert.are.equal(508, extractor.x)
 		end)
 
 		it("puts an extractor anywhere on a metal map", function()

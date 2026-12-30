@@ -17,6 +17,7 @@ MCP client  <-- stdio -->  tools/mcp_server  <-- TCP, 127.0.0.1 -->  mcp_bridge 
 | `queries.lua` | Read-only methods |
 | `orders.lua` | Methods that act |
 | `unit_kinds.lua` | Sorts unit types into kinds, and tells which need orders |
+| `build_sites.lua` | Where buildings are queued, so that new ones do not cancel them |
 | `updates.lua` | When an update is sent, and the events it carries |
 | `connection.lua` | The TCP client |
 
@@ -101,7 +102,7 @@ turrets find their own work, so they are never reported idle.
 | `get_unit` | `unit_id` | A `list_units` row plus `title`, `max_health`, `orders` (`command`, target or position), `build_options` (names), `fire_state`, `move_state`, `repeat`, as far as the player may see |
 | `get_unit_type` | `name` | `name`, `title`, `description`, `metal_cost`, `energy_cost`, `build_time`, `health`, `speed`, `sight`, `radar`, `build_power`, `build_range`, `metal_make`, `energy_make`, `max_range`, `dps` (without D-guns and paralyzers), `targets_air` (boolean), `kind`, `tech_level`, `footprint` (`x`, `z`), `build_options` |
 | `list_build_options` | `unit_id` | `options`: `name`, `title`, `kind`, `metal_cost`, `energy_cost`, `tech_level` |
-| `find_build_position` | `name`, `x`, `z`, `radius` (default 600, max 2000), `facing` (0 to 3, default 0) | `x`, `z`, `facing` of the nearest legal position. Extractors go to the nearest free spot |
+| `find_build_position` | `name`, `x`, `z`, `radius` (default 600, max 2000), `facing` (0 to 3, default 0) | `x`, `z`, `facing` of the nearest legal position that overlaps no building your builders have queued. Extractors go to the nearest free spot |
 | `list_features` | `x`, `z`, `radius`, `limit` (default 50) | `features`: `feature_id`, `name`, `x`, `z`, `metal`, `energy`, `resurrectable` (unit name); `total`, `truncated` |
 
 ### Orders
@@ -113,7 +114,8 @@ turrets find their own work, so they are never reported idle.
 | `set_game_speed` | `speed` (0.1 to 20), `paused` (boolean); each optional | `requested`, the params as applied |
 
 An order is `{"unit_ids": [..], "command": "..", "queue": false}` plus the fields its command needs. `queue: true`
-appends to the queue; otherwise the order replaces it. An order naming a unit the team does not own fails whole.
+appends to the queue; otherwise the order replaces it. As in the game, queueing an order the unit already has cancels
+that order. A building that would overlap one queued for the same unit is refused, because it would cancel it. An order naming a unit the team does not own fails whole.
 
 | `command` | Fields |
 | --- | --- |

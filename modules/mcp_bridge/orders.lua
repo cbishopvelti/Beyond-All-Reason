@@ -1,5 +1,7 @@
 -- The methods that act. Every order is checked here, because the engine drops a bad one without a word.
 
+local BuildSites = require("modules/mcp_bridge/build_sites")
+
 local MAX_ORDERS = 100
 local MAX_PRODUCE = 100
 local DEFAULT_UNLOAD_RADIUS = 100
@@ -234,6 +236,23 @@ local function giveBuild(order, unitIDs)
 	if Spring.TestBuildOrder(unitDefID, x, y, z, facing) == BLOCKED then
 		return nil, string.format("%s cannot be built there; find_build_position gives a legal position", order.name)
 	end
+	local site = { defID = unitDefID, x = x, z = z, facing = facing }
+	if order.queue then
+		local queued = BuildSites.FindOverlap(BuildSites.GetQueued(makers), site)
+		if queued then
+			return nil,
+				string.format(
+					"%s would overlap the %s already queued at %d, %d; find_build_position avoids queued buildings",
+					order.name,
+					UnitDefs[queued.defID].name,
+					queued.x,
+					queued.z
+				)
+		end
+	else
+		BuildSites.Forget(makers)
+	end
+	BuildSites.Remember(makers, site)
 	Spring.GiveOrderToUnitArray(makers, -unitDefID, { x, y, z, facing }, order.queue and { "shift" } or {})
 	return #makers
 end
@@ -283,6 +302,9 @@ local function giveOrder(order)
 		return nil, paramsErr
 	end
 	local options = (order.queue and not command.isState) and { "shift" } or {}
+	if not order.queue and not command.isState then
+		BuildSites.Forget(unitIDs)
+	end
 	Spring.GiveOrderToUnitArray(unitIDs, command.id, params, options)
 	return #unitIDs
 end

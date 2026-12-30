@@ -1,6 +1,7 @@
 -- Read-only methods of the MCP bridge. README.md in this folder specifies the params and results.
 -- Everything is read through LuaUI, which knows only what the local player may see.
 
+local buildSites = require("modules/mcp_bridge/build_sites")
 local unitBlocking = require("common/unitBlocking")
 local unitIdleStates = require("modules/unit_idle_states")
 local unitKinds = require("modules/mcp_bridge/unit_kinds")
@@ -476,6 +477,18 @@ local function isHidden(x, z)
 	return shroud ~= nil and shroud.active and shroud.isHidden(x, z)
 end
 
+---@return McpBuildSite[]
+local function getTeamBuildSites()
+	local builders = {}
+	for _, unitID in ipairs(Spring.GetTeamUnits(Spring.GetMyTeamID())) do
+		local unitDefID = spGetUnitDefID(unitID)
+		if unitDefID and getKind(unitDefID) == "builder" then
+			builders[#builders + 1] = unitID
+		end
+	end
+	return buildSites.GetQueued(builders)
+end
+
 ---@param unitDefID UnitDefID
 ---@param spots table[]
 ---@param area MCPArea
@@ -483,12 +496,19 @@ end
 ---@return { x: number, z: number }?
 local function findSpotPosition(unitDefID, spots, area, facing)
 	local bestSpot, bestDistance = nil, area.radius * area.radius
+	local queued = getTeamBuildSites()
 	for _, spot in ipairs(spots) do
 		local distance = math.distance2dSquared(spot.x, spot.z, area.x, area.z)
 		if distance <= bestDistance then
 			local positions = WG.resource_spot_builder.GetExtractorBuildOptions(spot, unitDefID, facing)
 			local position = math.getClosestPosition(spot.x, spot.z, positions)
-			if position then
+			if
+				position
+				and not buildSites.FindOverlap(
+					queued,
+					{ defID = unitDefID, x = position.x, z = position.z, facing = facing }
+				)
+			then
 				bestSpot, bestDistance = position, distance
 			end
 		end
@@ -503,6 +523,7 @@ end
 ---@return { x: number, z: number }?
 local function findOpenPosition(unitDefID, area, facing)
 	local best, bestDistance = nil, area.radius * area.radius
+	local queued = getTeamBuildSites()
 
 	local function try(offsetX, offsetZ)
 		local x, z = area.x + offsetX, area.z + offsetZ
@@ -516,6 +537,7 @@ local function findOpenPosition(unitDefID, area, facing)
 			and (not best or distance < bestDistance)
 			and not isHidden(buildX, buildZ)
 			and Spring.TestBuildOrder(unitDefID, buildX, buildY, buildZ, facing) ~= 0
+			and not buildSites.FindOverlap(queued, { defID = unitDefID, x = buildX, z = buildZ, facing = facing })
 		then
 			best, bestDistance = { x = buildX, z = buildZ }, distance
 		end
