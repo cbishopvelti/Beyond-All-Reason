@@ -40,7 +40,8 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 
 A client that connects gets, in this order: the team it had earlier in this match, if that is free; the team that the
 player chose it for in the lobby; the free open team with the lowest ID that was not chosen for another client; or, in a
-match without open teams, the local player's own team. Otherwise it waits without a team.
+match without open teams, the local player's own team. Otherwise it waits without a team. A client with `own_team` in its
+`hello` helps the player: it gets the local player's own team, or none.
 The player changes this in the panel at any time. A client plays one team at most, and a team has one client at most. A
 team whose client leaves stands idle until another takes it.
 
@@ -80,7 +81,8 @@ The server speaks first. The widget answers `welcome`, or `rejected` and closes.
 ```
 
 `name` is what the player sees in the lobby and the panel. `client_key` is letters and digits that stay the same while the
-server runs, by which the match knows the client chosen in the lobby. `previous` is the last seat the server had, left out when it had none.
+server runs, by which the match knows the client chosen in the lobby. `own_team` is `true` for a
+client that is to help the player, and else left out. `previous` is the last seat the server had, left out when it had none.
 
 ### Seats, widget to server
 

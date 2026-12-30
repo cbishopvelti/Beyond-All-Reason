@@ -9,6 +9,7 @@ import logging
 import os
 import sys
 import time
+from collections.abc import Awaitable
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any
@@ -69,12 +70,19 @@ class BridgeServer(Server):
     """The tools work while `play` runs."""
 
     def __init__(
-        self, game: Game, *, name: str | None = None, channel: bool = False, quiet_seconds: float = QUIET_SECONDS
+        self,
+        game: Game,
+        *,
+        name: str | None = None,
+        channel: bool = False,
+        quiet_seconds: float = QUIET_SECONDS,
+        instructions: str | None = None,
     ) -> None:
         super().__init__(
             SERVER_NAME,
             version=version("bar-mcp"),
-            instructions=INSTRUCTIONS.format(updates=CHANNEL_INSTRUCTIONS if channel else WAIT_INSTRUCTIONS),
+            instructions=instructions
+            or INSTRUCTIONS.format(updates=CHANNEL_INSTRUCTIONS if channel else WAIT_INSTRUCTIONS),
             on_list_tools=self._list_tools,
             on_call_tool=self._call_tool,
         )
@@ -117,9 +125,13 @@ class BridgeServer(Server):
         return types.ListToolsResult(tools=[describe(name, model) for name, model in self._tools.items()])
 
     async def _call_tool(self, ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        return await self._respond(self.game, self._run_tool(self.game, params.name, params.arguments or {}))
+
+    async def _respond(self, game: Game, result: Awaitable[Any]) -> types.CallToolResult:
+        """The result or its error, and with it the seat in that game if it is news."""
         self._calls_running += 1
         try:
-            text, failed = to_text(await self._run_tool(params.name, params.arguments or {})), False
+            text, failed = to_text(await result), False
         except ValidationError as error:
             problems = (f"{'.'.join(map(str, e['loc'])) or 'arguments'}: {e['msg']}" for e in error.errors())
             text, failed = "Invalid arguments. " + "; ".join(problems), True
@@ -129,27 +141,27 @@ class BridgeServer(Server):
             self._calls_running -= 1
             self._last_activity = time.monotonic()
         content: list[types.ContentBlock] = [types.TextContent(type="text", text=text)]
-        if (news := self.game.inbox.take_seat()) is not None:
+        if (news := game.inbox.take_seat()) is not None:
             content.append(types.TextContent(type="text", text=to_text({"seat": news["seat"]})))
         return types.CallToolResult(content=content, is_error=failed)
 
-    async def _run_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+    async def _run_tool(self, game: Game, name: str, arguments: dict[str, Any]) -> Any:
         if name not in self._tools:
             raise GameError(f"There is no tool named {name}.")
         params = self._tools[name].model_validate(arguments)
         if isinstance(params, WaitForUpdate):
-            return await self._wait_for_update(params.timeout_seconds)
-        return await self.game.request(name, params.model_dump(exclude_none=True))
+            return await self._wait_for_update(game, params.timeout_seconds)
+        return await game.request(name, params.model_dump(exclude_none=True))
 
-    async def _wait_for_update(self, timeout_seconds: float) -> dict[str, Any]:
+    async def _wait_for_update(self, game: Game, timeout_seconds: float) -> dict[str, Any]:
         try:
             async with asyncio.timeout(timeout_seconds):
                 # Another call may take the update first.
-                while (update := self.game.inbox.take()) is None:
-                    await self.game.inbox.wait()
+                while (update := game.inbox.take()) is None:
+                    await game.inbox.wait()
                 return update
         except TimeoutError:
-            problem = self.game.problem
+            problem = game.problem
             return {"timed_out": True} | ({"problem": problem} if problem else {})
 
     async def push_updates(self, write_stream: Any) -> None:
@@ -178,11 +190,10 @@ class BridgeServer(Server):
         return self._last_activity + self._quiet_seconds - time.monotonic()
 
 
-async def run(port: int, name: str | None, channel: bool) -> None:
-    server = BridgeServer(Game(port), name=name, channel=channel)
+async def run(server: BridgeServer) -> None:
     async with stdio_server() as (read_stream, write_stream):
         background = [asyncio.create_task(server.play())]
-        if channel:
+        if server.channel:
             background.append(asyncio.create_task(server.push_updates(write_stream)))
         try:
             await server.run(read_stream, write_stream, server.create_initialization_options())
@@ -193,13 +204,23 @@ async def run(port: int, name: str | None, channel: bool) -> None:
 
 
 def main() -> None:
+    # It builds on this module.
+    from bar_mcp.chats import ChatServer
+
     parser = argparse.ArgumentParser(prog="bar-mcp", description=__doc__)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--chats",
+        action="store_true",
+        help="let every chat join as a player of its own, for clients such as Claude Desktop that share one server",
+    )
+    mode.add_argument(
         "--channel",
         action="store_true",
         help="push updates into Claude Code as channel messages, instead of offering wait_for_update",
     )
-    parser.add_argument("--name", help="what the player sees in the game's MCP panel; the MCP client's name by default")
+    parser.add_argument("--name", help="what the player sees in the game's MCP panel; the MCP client's name by default. "
+        "With --chats, each chat names itself")
     parser.add_argument(
         "--install-lobby",
         nargs="?",
@@ -221,7 +242,12 @@ def main() -> None:
         parser.error(f"BAR_MCP_PORT is not a port number: {port}")
     # stdout carries MCP messages.
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    asyncio.run(run(int(port), arguments.name, arguments.channel))
+    server = (
+        ChatServer(int(port))
+        if arguments.chats
+        else BridgeServer(Game(int(port)), name=arguments.name, channel=arguments.channel)
+    )
+    asyncio.run(run(server))
 
 
 if __name__ == "__main__":

@@ -124,10 +124,11 @@ class Inbox:
 class Game:
     """Keeps a connection to the game, and sends it requests."""
 
-    def __init__(self, port: int = DEFAULT_PORT) -> None:
+    def __init__(self, port: int = DEFAULT_PORT, *, client_key: str | None = None, own_team: bool = False) -> None:
         self.port = port
         # Lets the player pick this session in the lobby, and the match recognise it.
-        self.client_key = secrets.token_hex(8)
+        self.client_key = client_key or secrets.token_hex(8)
+        self.own_team = own_team
         self.inbox = Inbox()
         self._problem: str | None = NO_GAME
         self._writer: asyncio.StreamWriter | None = None
@@ -183,6 +184,8 @@ class Game:
         reader, writer = await asyncio.open_connection(HOST, self.port, limit=MAX_LINE)
         try:
             hello = {"type": "hello", "protocol": PROTOCOL, "name": name, "client_key": self.client_key}
+            if self.own_team:
+                hello["own_team"] = True
             if self._previous is not None:
                 hello["previous"] = self._previous
             writer.write(encode(hello))

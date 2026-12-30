@@ -28,7 +28,7 @@ function ClientSetup.Get(gameName, port)
   "mcpServers": {
     "%s": {
       "command": "uv",
-      "args": ["run", "--directory", "%s", "bar-mcp"]%s
+      "args": ["run", "--directory", "%s", "bar-mcp", "--chats"]%s
     }
   }
 }

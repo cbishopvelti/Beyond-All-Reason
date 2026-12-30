@@ -30,9 +30,15 @@ lobby's Choose AI window with the [lobby add-on](#lobby-add-on).
 
 ### Claude Desktop
 
-In Claude's Settings, open the Developer tab and press Edit Config. Put the JSON above into the file, and quit and reopen
-Claude Desktop. It starts the server itself. A web address does not work there, because Claude Desktop reaches those
-from Anthropic's servers, not from your computer. If it cannot find `uv`, give the full path to it as the `command`.
+In Claude's Settings, open the Developer tab and press Edit Config. Put the JSON above into the file, with `"--chats"` after
+`"bar-mcp"` in `args`, and quit and reopen Claude Desktop. It starts the server itself.
+
+`--chats` is for clients whose chats share one server. A chat enters the game when you ask it to play, under a name of its
+own, and gets a team of its own. Ask one to help you, and it plays your team together with you. A chat leaves the game
+when you tell it to, or after 30 minutes without a tool call.
+
+A web address does not work there, because Claude Desktop reaches those from Anthropic's servers, not from your computer.
+If it cannot find `uv`, give the full path to it as the `command`.
 
 ### A match
 
@@ -64,7 +70,7 @@ it its team in the MCP panel.
 
 ### Several AIs at once
 
-Every session of an MCP client starts its own server, and plays one team. So for two LLMs, open two sessions, of the same
+Every session of Claude Code starts its own server, and plays one team. In Claude Desktop, every chat plays one. So for two LLMs, open two sessions, of the same
 client or of different ones, and add a team for each in the lobby. All of them connect to the one game, with no further
 setup.
 
@@ -128,6 +134,7 @@ The tests run the server between an MCP client and a simulated game on a socket.
 | --- | --- |
 | `src/bar_mcp/game.py` | The connection to the game, the team it gives, requests, and merging of updates |
 | `src/bar_mcp/tools.py` | The tools' descriptions and parameters |
+| `src/bar_mcp/chats.py` | The server for `--chats`: a player for each chat |
 | `src/bar_mcp/lobby.py` | The installer of the lobby add-on |
 | `src/bar_mcp/server.py` | The MCP server, `wait_for_update`, the channel, and the command line |
 
