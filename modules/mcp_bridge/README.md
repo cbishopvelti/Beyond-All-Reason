@@ -35,6 +35,7 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 | `game_speed.lua` | `set_game_speed`, which the widget runs itself |
 | `unit_kinds.lua` | Sorts unit types into kinds, and tells which need orders |
 | `build_sites.lua` | Where buildings are queued, so that new ones do not cancel them |
+| `enemy_memory.lua` | The enemy buildings that a team saw and cannot see now |
 | `updates.lua` | When an update is sent, and the events it carries |
 
 ## Who plays what
@@ -143,13 +144,17 @@ the same area merge until they are sent, and `count` says how many there were.
 | `game_start` | |
 | `game_over` | `won` (boolean) |
 | `unit_finished` | `unit_id`, `name`, `x`, `z` |
-| `unit_destroyed` | `unit_id`, `name`, `x`, `z`, `count`: one of the team's own |
+| `unit_destroyed` | `unit_id`, `name`, `x`, `z`, `count`, `attackers`, `unknown_attacker`: one of the team's own |
 | `unit_idle` | `unit_id`, `name`, `x`, `z`: a builder or factory with an empty queue. Left out if it has orders again |
-| `under_attack` | `x`, `z`, `count`, `names`: own units damaged near a point |
+| `under_attack` | `x`, `z`, `count`, `names`, `attackers`, `unknown_attacker`: own units damaged near a point |
 | `enemy_spotted` | `unit_id`, `name`, `x`, `z`, `count` |
 | `enemy_destroyed` | `unit_id`, `name`, `x`, `z`, `count`: only when the team could see it |
 | `resource_low` | `resource`: `metal` or `energy` has run out |
 | `resource_full` | `resource`: storage is full and income is wasted |
+
+`attackers` lists up to 10 enemies that did it, each with `unit_id`, `name`, `x` and `z`, and is left out when there are
+none. It names only those that the team sees at that moment, or remembers as buildings; `unknown_attacker` is `true` when
+there were others.
 
 Defaults: `interval_seconds` 30, `min_gap_seconds` 10, `wake_on` `game_start`, `game_over`, `under_attack`,
 `unit_idle`, `unit_destroyed`.
@@ -168,27 +173,31 @@ turrets find their own work, so they are never reported idle.
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `get_summary` | | `frame`, `time`, `paused`, `speed`, `started`, `over`, `team_id`, `faction`, `metal` and `energy` (each `current`, `storage`, `income`, `expense`, `pull`), `own_units` (`{name: count}`), `under_construction` (count), `idle_builders` and `idle_factories` (unit ID lists), `visible_enemies` (`{name: count}`, with radar contacts under `unknown`), `wind` |
+| `get_summary` | | `frame`, `time`, `paused`, `speed`, `started`, `over`, `team_id`, `faction`, `metal` and `energy` (each `current`, `storage`, `income`, `expense`, `pull`), `own_units` (`{name: count}`), `under_construction` (count), `idle_builders` and `idle_factories` (unit ID lists), `visible_enemies` (`{name: count}`, with radar contacts under `unknown`), `remembered_enemies` (`{name: count}`, buildings seen earlier and not visible now), `wind` |
 | `get_map` | | `name`, `width`, `height`, `min_ground`, `max_ground`, `water` (boolean), `wind_min`, `wind_max`, `tidal`, `start_position` (`x`, `z`), `metal_map` (true where metal is everywhere, and `metal_spots` is empty), `metal_spots` and `geo_spots` (each a list of `x`, `z`, `occupied_by`: `own`, `ally`, `enemy` or absent) |
 | `list_teams` | | `teams`: `team_id`, `ally_team_id`, `relation` (`self`, `ally`, `enemy`), `faction`, `is_ai`, `dead`, `name` |
-| `list_units` | `scope` (`own`, `ally`, `enemy`; default `own`), `kind` (`builder`, `factory`, `combat`, `building`, `economy`), `name`, `x`, `z`, `radius`, `limit` (default 100, max 500) | `units`: `unit_id`, `name`, `team_id`, `x`, `z`, `health` (0 to 1), `build_progress` when unfinished, `order` (current command, own units only); `total`, `truncated`. An enemy known only from radar has `radar: true` and no `name` |
+| `list_units` | `scope` (`own`, `ally`, `enemy`; default `own`), `kind` (`builder`, `factory`, `combat`, `building`, `economy`), `name`, `x`, `z`, `radius`, `limit` (default 100, max 500) | `units`: `unit_id`, `name`, `team_id`, `x`, `z`, `health` (0 to 1), `build_progress` when unfinished, `order` (current command, own units only); `total`, `truncated`. An enemy known only from radar has `radar: true` and no `name`. `enemy` also lists the buildings that the team saw earlier and cannot see now: `unit_id`, `name`, `x`, `z`, `max_range` when it is armed, and `last_seen` (game seconds) |
 | `get_unit` | `unit_id` | A `list_units` row plus `title`, `max_health`, `orders` (`command`, target or position), `build_options` (names), `fire_state`, `move_state`, `repeat`, as far as the team may see |
 | `get_unit_type` | `name` | `name`, `title`, `description`, `metal_cost`, `energy_cost`, `build_time`, `health`, `speed`, `sight`, `radar`, `build_power`, `build_range`, `metal_make`, `energy_make`, `max_range`, `dps` (without D-guns and paralyzers), `targets_air` (boolean), `kind`, `tech_level`, `footprint` (`x`, `z`), `build_options` |
 | `list_build_options` | `unit_id` | `options`: `name`, `title`, `kind`, `metal_cost`, `energy_cost`, `tech_level` |
 | `find_build_position` | `name`, `x`, `z`, `radius` (default 600, max 2000), `facing` (0 to 3, default 0) | `x`, `z`, `facing` of the nearest legal position that overlaps no building your builders have queued. Extractors go to the nearest free spot |
 | `list_features` | `x`, `z`, `radius`, `limit` (default 50) | `features`: `feature_id`, `name`, `x`, `z`, `metal`, `energy`, `resurrectable` (unit name); `total`, `truncated` |
 
+A remembered building stays listed until the team sees its place without it, so it may have been destroyed. The memory
+begins when a client first gets the team.
+
 ### Orders
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `give_orders` | `orders`, a list of up to 100 | `results`, one per order in the same sequence: `ok`, `units` (count) and `error` |
+| `give_orders` | `orders`, a list of up to 100 | `results`, one per order in the same sequence: `ok`, `units` (count), `error`, and `skipped`, the IDs that are dead or not the team's |
 | `set_updates` | `interval_seconds` (5 to 600), `min_gap_seconds` (1 to 120), `wake_on` (event names); each optional | The settings now in force |
 | `set_game_speed` | `speed` (0.1 to 20), `paused` (boolean); each optional | `requested`, the params as applied. Refused while more than one client has a team, or the client plays another team than the local player's while that player is in the game |
 
 An order is `{"unit_ids": [..], "command": "..", "queue": false}` plus the fields its command needs. `queue: true`
 appends to the queue; otherwise the order replaces it. As in the game, queueing an order the unit already has cancels
-that order. A building that would overlap one queued for the same unit is refused, because it would cancel it. An order naming a unit the team does not own fails whole.
+that order. A building that would overlap one queued for the same unit is refused, because it would cancel it. Units that are dead or not the team's are skipped, and the
+order fails only when no other is left.
 
 | `command` | Fields |
 | --- | --- |
@@ -200,9 +209,11 @@ that order. A building that would overlap one queued for the same unit is refuse
 | `resurrect` | `feature_id`, or `x`, `z`, `radius` |
 | `unload` | `x`, `z`, `radius` (default 100) |
 | `build` | `name`, `x`, `z`, `facing` (default 0) |
-| `produce` | `name`, `count` (default 1, max 100): factories, always appended |
+| `produce` | `name`, `count` (default 1, max 100), `first` (default false): factories. Appended, or with `first` put behind the unit under construction and made once |
 | `dgun` | `target_id`, or `x`, `z` |
-| `stop`, `wait`, `self_destruct` | |
+| `stop` | A factory clears its production queue, and finishes the unit under construction |
+| `wait` | `enabled` (default true): false carries on. As a state, it leaves the queue alone |
+| `self_destruct` | Given again, it cancels the countdown |
 | `fire_state` | `state`: `hold_fire`, `return_fire`, `fire_at_will` |
 | `move_state` | `state`: `hold_position`, `maneuver`, `roam` |
 | `repeat`, `on_off`, `cloak` | `enabled` (boolean) |
