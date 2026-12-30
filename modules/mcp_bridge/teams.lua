@@ -1,13 +1,21 @@
 -- Facts about teams that both LuaUI and LuaRules need.
 
 local MCP_AI = "MCPAI" -- the name in luaai.lua
+-- The lobby lists MCPAI only with its "Simplified AI list" setting off. This one it always lists, as "Inactive AI".
+local INACTIVE_AI = "NullAI"
+local UNKNOWN_TO_SYNCED = "SYNCED_NOSHORTNAME" -- what the engine tells synced code instead of the name
 
 local Teams = {}
 
+---Whether the team waits for a client. Synced code cannot tell engine AIs apart, so there any of them passes.
 ---@param teamID TeamID
 ---@return boolean
 function Teams.IsMcpTeam(teamID)
-	return Spring.GetTeamLuaAI(teamID) == MCP_AI
+	if Spring.GetTeamLuaAI(teamID) == MCP_AI then
+		return true
+	end
+	local _, _, _, shortName = Spring.GetAIInfo(teamID)
+	return shortName == INACTIVE_AI or shortName == UNKNOWN_TO_SYNCED
 end
 
 ---Whether every other player only watches. The bridge would be a cheat in a match between people.

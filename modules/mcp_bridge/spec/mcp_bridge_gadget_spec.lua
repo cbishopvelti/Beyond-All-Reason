@@ -98,6 +98,7 @@ describe("MCP Bridge gadget", function()
 				GetTeamLuaAI = function(teamID)
 					return (teamID == RED or teamID == BLUE) and "MCPAI" or ""
 				end,
+				GetAIInfo = function() end,
 				GetTeamAllyTeamID = function(teamID)
 					return teamID + 10
 				end,

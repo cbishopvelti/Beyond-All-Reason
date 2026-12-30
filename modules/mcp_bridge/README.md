@@ -10,7 +10,8 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 - The widget listens, and every MCP server connects to it. It decides which client plays which team.
 - The gadget answers queries, gives orders and sends updates. It reads through `CallAsTeam`, so the engine limits each
   client to what its own team can see.
-- A client can play a team that has `MCPAI` as its AI in the lobby, or the local player's own team.
+- A client can play an open team, or the local player's own. A team is open when its AI in the lobby is `Inactive AI`
+  (`NullAI`) or `MCPAI`. The lobby lists `MCPAI` only while its "Simplified AI list" setting is off.
 - The bridge is off by default. It does nothing in replays, or when another human player is in the game. Spectators are
   fine, so the local player can watch AIs play each other.
 - Only a widget shipped with the game gets `socket`; a copy in the user's `LuaUI/Widgets` does not.
@@ -33,10 +34,10 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 
 ## Who plays what
 
-A client that connects gets, in this order: the team it had earlier in this match, if that is free; the free `MCPAI`
-team with the lowest ID; or, in a match without `MCPAI` teams, the local player's own team. Otherwise it waits without a
-team. The player changes this in the panel at any time. A client plays one team at most, and a team has one client at
-most. A team whose client leaves stands idle until another takes it.
+A client that connects gets, in this order: the team it had earlier in this match, if that is free; the free open team
+with the lowest ID; or, in a match without open teams, the local player's own team. Otherwise it waits without a team.
+The player changes this in the panel at any time. A client plays one team at most, and a team has one client at most. A
+team whose client leaves stands idle until another takes it.
 
 ### `WG.mcpBridge`
 

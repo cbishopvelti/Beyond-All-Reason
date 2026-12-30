@@ -26,7 +26,7 @@ REQUEST_TIMEOUT = 30.0
 MAX_WAITING_EVENTS = 1000
 
 NO_GAME = (
-    "No game is connected. The player has to start a game with no other human players in it, with MCPAI as the AI of "
+    "No game is connected. The player has to start a game with no other human players in it, with Inactive AI as the AI of "
     "each team that an LLM should play, and turn on the MCP Bridge widget in the widget list (F11)."
 )
 

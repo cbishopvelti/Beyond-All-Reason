@@ -13,6 +13,7 @@ describe("MCP Bridge widget", function()
 	local removed ---@type boolean
 	local players ---@type table<integer, { spectator: boolean }>
 	local luaAIs ---@type table<integer, string>
+	local engineAIs ---@type table<integer, string>
 	local dead ---@type table<integer, boolean>
 	local commands ---@type string[]
 	local savedConfig ---@type table?
@@ -82,6 +83,9 @@ describe("MCP Bridge widget", function()
 				GetTeamLuaAI = function(teamID)
 					return luaAIs[teamID] or ""
 				end,
+				GetAIInfo = function(teamID)
+					return 0, "Name", 0, engineAIs[teamID]
+				end,
 				GetTeamInfo = function(teamID)
 					return teamID, 0, dead[teamID] or false, luaAIs[teamID] ~= nil, "Cortex", teamID
 				end,
@@ -122,7 +126,7 @@ describe("MCP Bridge widget", function()
 	before_each(function()
 		players = { [0] = { spectator = false } }
 		luaAIs = { [RED] = "MCPAI", [BLUE] = "MCPAI", [OTHER_AI] = "SimpleAI" }
-		dead, savedConfig = {}, nil
+		dead, engineAIs, savedConfig = {}, {}, nil
 	end)
 
 	it("runs with spectators, and stops once another player joins", function()
@@ -154,6 +158,13 @@ describe("MCP Bridge widget", function()
 			luaAIs = {}
 			start()
 			assert.equal(OWN_TEAM, connect(1).team_id)
+			assert.is_nil(connect(2).team_id)
+		end)
+
+		it("counts teams with the lobby's Inactive AI in, but none with another AI", function()
+			luaAIs, engineAIs = {}, { [RED] = "BARb", [BLUE] = "NullAI" }
+			start()
+			assert.equal(BLUE, connect(1).team_id)
 			assert.is_nil(connect(2).team_id)
 		end)
 

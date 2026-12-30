@@ -27,20 +27,20 @@ For a client with a JSON configuration:
 
 Then start a match in one of two ways, and turn on the MCP Bridge widget in the widget list (F11):
 
-- **An LLM plays a team of its own.** In the lobby, add `MCPAI` as the AI of that team. You play another team, or
+- **An LLM plays a team of its own.** In the lobby, add `Inactive AI` for that team. You play another team, or
   spectate.
-- **An LLM plays your team.** Leave `MCPAI` out.
+- **An LLM plays your team.** Leave `Inactive AI` out.
 
 Ask the LLM to play. The game and the server may start in either order, and the server connects again when the game
 restarts.
 
 ### Several AIs at once
 
-Every session of an MCP client starts its own server, and plays one team. So for two LLMs, add two `MCPAI` teams in the
+Every session of an MCP client starts its own server, and plays one team. So for two LLMs, add two `Inactive AI` teams in the
 lobby and open two sessions, of the same client or of different ones. All of them connect to the one game, with no
 further setup.
 
-Each gets a free `MCPAI` team as it connects. The MCP panel in the game shows who plays what, and lets you change it. The
+Each gets a free team of these as it connects. The MCP panel in the game shows who plays what, and lets you change it. The
 LLM is told its team when it gets one, and again when that changes.
 
 The panel lists a session under its client's name, such as `claude-code`. To choose the name, add `--name` to the end of
