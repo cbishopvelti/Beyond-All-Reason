@@ -1484,6 +1484,15 @@
 		"messages": {
 			"scroll": "%{textColor}Press %{highlightColor}CTRL+SHIFT %{textColor}to activate chatlog viewing/scrolling"
 		},
+		"mcpPanel": {
+			"title": "AI players",
+			"ownTeam": "%{name} (you)",
+			"nobody": "Nobody",
+			"waiting": "Without a team: %{names}",
+			"noClients": "No AI is connected. Waiting for one on port %{port}.",
+			"noTeams": "No team is open to AIs. To open one, pick Inactive AI as its AI in the lobby.",
+			"problem": "AIs cannot connect: %{problem}"
+		},
 		"mapDrawBlocker": {
 			"block": "Ignoring map drawing from %{player}",
 			"unblock": "Showing map drawing from %{player}"

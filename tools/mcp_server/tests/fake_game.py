@@ -4,8 +4,6 @@ import asyncio
 import json
 import socket
 
-HELLO = {"type": "hello", "protocol": 1, "game": "Beyond All Reason", "map": "Test", "team_id": 0, "player": "Me"}
-
 
 def free_port():
     with socket.socket() as probe:
@@ -23,27 +21,57 @@ def update(*events, reason="schedule", time=0, dropped=0):
     }
 
 
+def seat(team_id):
+    return {"type": "seat", "team_id": team_id, "team_name": f"Team {team_id}"}
+
+
+def told(team_id):
+    """What the LLM reads about `seat(team_id)`."""
+    return {"team_id": team_id, "team_name": f"Team {team_id}", "map": "Test"}
+
+
 class FakeGame:
+    """Listens, and hands out the servers that connect in the order they come."""
+
+    def __init__(self, game_id):
+        self.game_id = game_id
+        self.players = asyncio.Queue()
+        self.server = None
+
+    @classmethod
+    async def start(cls, port=0, game_id="match 1"):
+        game = cls(game_id)
+        game.server = await asyncio.start_server(
+            lambda reader, writer: game.players.put_nowait(Player(reader, writer)), "127.0.0.1", port, limit=2**21
+        )
+        return game
+
+    @property
+    def port(self):
+        return self.server.sockets[0].getsockname()[1]
+
+    async def connection(self):
+        """The next server to connect, before anything is said."""
+        return await asyncio.wait_for(self.players.get(), 10)
+
+    async def join(self, team_id=None):
+        """Welcome the next server, and give it a team."""
+        player = await self.connection()
+        player.hello = await player.receive()
+        await player.send(
+            {"type": "welcome", "protocol": 2, "game_id": self.game_id, "game": "Beyond All Reason", "map": "Test"}
+        )
+        await player.send({"type": "seat", "reason": "Wait."} if team_id is None else seat(team_id))
+        return player
+
+
+class Player:
+    """The game's end of the connection to one server."""
+
     def __init__(self, reader, writer):
         self.reader = reader
         self.writer = writer
-
-    @classmethod
-    async def dial(cls, port):
-        """Retries until the server listens, as the widget does."""
-        for _ in range(200):
-            try:
-                return cls(*await asyncio.open_connection("127.0.0.1", port, limit=2**21))
-            except OSError:
-                await asyncio.sleep(0.05)
-        raise TimeoutError("the server never listened")
-
-    @classmethod
-    async def join(cls, port):
-        game = await cls.dial(port)
-        await game.send(HELLO)
-        assert await game.receive() == {"type": "welcome", "protocol": 1}
-        return game
+        self.hello = None
 
     async def send(self, message):
         await self.send_line(json.dumps(message).encode())
@@ -65,4 +93,3 @@ class FakeGame:
 
     async def leave(self):
         self.writer.close()
-        await self.writer.wait_closed()

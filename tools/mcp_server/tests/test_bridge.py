@@ -7,31 +7,51 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
-from fake_game import HELLO, FakeGame, update
+from fake_game import FakeGame, free_port, seat, told, update
 from mcp.client import Client
+from mcp.types import Implementation
 
 from bar_mcp import game as game_module
-from bar_mcp.game import Game, Updates
+from bar_mcp.game import Game, Inbox
 from bar_mcp.server import BridgeServer
 from bar_mcp.tools import METHODS
 
 
+@pytest.fixture(autouse=True)
+def quick_retries(monkeypatch):
+    monkeypatch.setattr(game_module, "RETRY_DELAY", 0.02)
+    monkeypatch.setattr(game_module, "REJECTED_RETRY_DELAY", 0.02)
+
+
 @asynccontextmanager
-async def bridge(outbox=None, **options):
-    """A listening server and an MCP client of it. Channel notifications go to `outbox`."""
-    game = Game(port=0)
-    server = BridgeServer(game, **options)
-    background = [asyncio.create_task(game.listen())]
+async def server_for(port, outbox=None, **options):
+    """An MCP client of a server that plays on `port`. Channel notifications go to `outbox`."""
+    server = BridgeServer(Game(port), **options)
+    background = [asyncio.create_task(server.play())]
     if outbox is not None:
         background.append(asyncio.create_task(server.push_updates(outbox)))
-    await asyncio.wait_for(game.listening.wait(), 5)
     try:
-        async with Client(server) as client:
-            yield game, client
+        async with Client(server, client_info=Implementation(name="claude-code", version="1")) as client:
+            await client.list_tools()
+            yield client
     finally:
         for task in background:
             task.cancel()
         await asyncio.gather(*background, return_exceptions=True)
+
+
+@asynccontextmanager
+async def match(**options):
+    """A client whose LLM plays team 1 and knows it, and the game's end of its connection."""
+    game = await FakeGame.start()
+    async with server_for(game.port, **options) as client:
+        player = await game.join(team_id=1)
+        if "outbox" in options:
+            assert json.loads((await options["outbox"].next())["content"]) == {"seat": told(1)}
+        else:
+            assert await call(client, "wait_for_update") == {"reason": "seat", "seat": told(1)}
+        yield game, player, client
+    game.server.close()
 
 
 async def call(client, tool, **arguments):
@@ -56,7 +76,7 @@ def test_there_is_a_tool_for_each_method_in_the_readme():
 @pytest.mark.parametrize("channel", [False, True])
 def test_wait_for_update_is_only_offered_without_the_channel(channel):
     async def scenario():
-        async with bridge(channel=channel) as (_, client):
+        async with server_for(free_port(), channel=channel) as client:
             names = {tool.name for tool in (await client.list_tools()).tools}
             assert names == set(METHODS) | (set() if channel else {"wait_for_update"})
             experimental = client.server_capabilities.experimental
@@ -67,11 +87,10 @@ def test_wait_for_update_is_only_offered_without_the_channel(channel):
 
 def test_a_tool_call_reaches_the_game_and_its_result_comes_back():
     async def scenario():
-        async with bridge() as (game, client):
-            widget = await FakeGame.join(game.port)
+        async with match() as (_, player, client):
             result, request = await asyncio.gather(
                 call(client, "list_units", scope="enemy", x=10, z=20.5, radius=300),
-                widget.answer(ok=True, result={"units": [], "total": 0}),
+                player.answer(ok=True, result={"units": [], "total": 0}),
             )
             assert result == {"units": [], "total": 0}
             assert request["method"] == "list_units"
@@ -82,11 +101,10 @@ def test_a_tool_call_reaches_the_game_and_its_result_comes_back():
 
 def test_orders_leave_out_what_was_not_given():
     async def scenario():
-        async with bridge() as (game, client):
-            widget = await FakeGame.join(game.port)
+        async with match() as (_, player, client):
             order = {"unit_ids": [1, 2], "command": "build", "name": "armmex", "x": 5, "z": 6}
             _, request = await asyncio.gather(
-                call(client, "give_orders", orders=[order]), widget.answer(ok=True, result={"results": []})
+                call(client, "give_orders", orders=[order]), player.answer(ok=True, result={"results": []})
             )
             assert request["params"] == {"orders": [order]}
 
@@ -95,11 +113,10 @@ def test_orders_leave_out_what_was_not_given():
 
 def test_float32_noise_is_rounded_away():
     async def scenario():
-        async with bridge() as (game, client):
-            widget = await FakeGame.join(game.port)
+        async with match() as (_, player, client):
             asked = asyncio.create_task(call(client, "get_summary"))
-            request = await widget.receive()
-            await widget.send_line(
+            request = await player.receive()
+            await player.send_line(
                 b'{"type":"response","id":%d,"ok":true,"result":{"health":0.34999999403954,"time":12.0}}' % request["id"]
             )
             assert await asked == {"health": 0.35, "time": 12}
@@ -109,10 +126,9 @@ def test_float32_noise_is_rounded_away():
 
 def test_the_llm_reads_the_games_error():
     async def scenario():
-        async with bridge() as (game, client):
-            widget = await FakeGame.join(game.port)
+        async with match() as (_, player, client):
             result, _ = await asyncio.gather(
-                call(client, "get_unit", unit_id=9), widget.answer(ok=False, error="Unit 9 is not visible")
+                call(client, "get_unit", unit_id=9), player.answer(ok=False, error="Unit 9 is not visible")
             )
             assert result == "Unit 9 is not visible"
 
@@ -121,23 +137,10 @@ def test_the_llm_reads_the_games_error():
 
 def test_mistakes_are_caught_before_the_game():
     async def scenario():
-        async with bridge() as (_, client):
+        async with server_for(free_port()) as client:
             assert "orders.0.command" in await call(client, "give_orders", orders=[{"unit_ids": [1], "command": "fly"}])
             assert "units: Extra inputs" in await call(client, "get_summary", units=1)
             assert "no tool named" in await call(client, "win")
-
-    asyncio.run(scenario())
-
-
-def test_calls_without_a_game_say_so():
-    async def scenario():
-        async with bridge() as (game, client):
-            assert "No game is connected" in await call(client, "get_summary")
-            widget = await FakeGame.join(game.port)
-            asked = asyncio.create_task(call(client, "get_summary"))
-            await widget.receive()
-            await widget.leave()
-            assert "disconnected" in await asked
 
     asyncio.run(scenario())
 
@@ -146,93 +149,23 @@ def test_a_silent_game_times_out(monkeypatch):
     monkeypatch.setattr(game_module, "REQUEST_TIMEOUT", 0.05)
 
     async def scenario():
-        async with bridge() as (game, client):
-            widget = await FakeGame.join(game.port)
+        async with match() as (_, player, client):
             assert "did not answer" in await call(client, "get_summary")
-            late = await widget.receive()
-            await widget.send({"type": "response", "id": late["id"], "ok": True, "result": "late"})
-            result, _ = await asyncio.gather(call(client, "get_map"), widget.answer(ok=True, result="map"))
+            late = await player.receive()
+            await player.send({"type": "response", "id": late["id"], "ok": True, "result": "late"})
+            result, _ = await asyncio.gather(call(client, "get_map"), player.answer(ok=True, result="map"))
             assert result == "map"
-
-    asyncio.run(scenario())
-
-
-def test_only_one_game_at_a_time():
-    async def scenario():
-        async with bridge() as (game, _):
-            first = await FakeGame.join(game.port)
-            second = await FakeGame.dial(game.port)
-            await second.send(HELLO)
-            assert await second.receive() == {"type": "rejected", "reason": "a game is already connected"}
-            assert await second.receive() is None
-            await first.leave()
-            await until(lambda: not game.connected)
-            await FakeGame.join(game.port)
-
-    asyncio.run(scenario())
-
-
-def test_another_protocol_is_rejected():
-    async def scenario():
-        async with bridge() as (game, _):
-            widget = await FakeGame.dial(game.port)
-            await widget.send(HELLO | {"protocol": 2})
-            assert (await widget.receive())["type"] == "rejected"
-            assert await widget.receive() is None
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("line", [b"POST / HTTP/1.1", b"[]", b"\xff", b'{"type":"update"}'])
-def test_a_connection_without_a_hello_is_closed(line):
-    async def scenario():
-        async with bridge() as (game, _):
-            widget = await FakeGame.dial(game.port)
-            await widget.send_line(line)
-            assert await widget.receive() is None
-            assert not game.connected
-
-    asyncio.run(scenario())
-
-
-def test_bad_lines_from_the_game():
-    async def scenario():
-        async with bridge() as (game, client):
-            widget = await FakeGame.join(game.port)
-            await widget.send_line(b"not json")
-            await widget.send({"type": "new_thing"})
-            await widget.send(update(time=3))
-            assert (await call(client, "wait_for_update"))["summary"] == {"time": 3}
-            widget.writer.write(b"x" * (2**20 + 100_000))
-            await until(lambda: not game.connected)
-
-    asyncio.run(scenario())
-
-
-def test_a_taken_port_is_reported_and_taken_over(monkeypatch):
-    monkeypatch.setattr(game_module, "BIND_RETRY_DELAY", 0.05)
-
-    async def scenario():
-        async with bridge() as (first, _):
-            second = Game(first.port)
-            listener = asyncio.create_task(second.listen())
-            await asyncio.sleep(0.02)
-            with pytest.raises(game_module.GameError, match="cannot listen on port"):
-                await second.request("get_summary", {})
-        await asyncio.wait_for(second.listening.wait(), 5)
-        listener.cancel()
 
     asyncio.run(scenario())
 
 
 def test_wait_for_update_blocks_until_one_comes():
     async def scenario():
-        async with bridge() as (game, client):
-            widget = await FakeGame.join(game.port)
+        async with match() as (_, player, client):
             waiting = asyncio.create_task(call(client, "wait_for_update"))
             await asyncio.sleep(0.1)
             assert not waiting.done()
-            await widget.send(update("under_attack", reason="event", time=7))
+            await player.send(update("under_attack", reason="event", time=7))
             assert await waiting == {
                 "reason": "event",
                 "summary": {"time": 7},
@@ -243,23 +176,13 @@ def test_wait_for_update_blocks_until_one_comes():
     asyncio.run(scenario())
 
 
-def test_wait_for_update_times_out():
-    async def scenario():
-        async with bridge() as (_, client):
-            result = await call(client, "wait_for_update", timeout_seconds=0.05)
-            assert result == {"timed_out": True, "game_connected": False}
-
-    asyncio.run(scenario())
-
-
 def test_updates_merge_while_the_llm_is_busy():
     async def scenario():
-        async with bridge() as (game, client):
-            widget = await FakeGame.join(game.port)
-            await widget.send(update("unit_idle", reason="event", time=1, dropped=2))
-            await widget.send(update("unit_finished", "game_over", time=2, dropped=1))
+        async with match() as (_, player, client):
+            await player.send(update("unit_idle", reason="event", time=1, dropped=2))
+            await player.send(update("unit_finished", "game_over", time=2, dropped=1))
             # The answer comes after the updates, so they have been read once it is here.
-            await asyncio.gather(call(client, "get_map"), widget.answer(ok=True, result={}))
+            await asyncio.gather(call(client, "get_map"), player.answer(ok=True, result={}))
             assert await call(client, "wait_for_update") == {
                 "reason": "event",
                 "summary": {"time": 2},
@@ -273,25 +196,12 @@ def test_updates_merge_while_the_llm_is_busy():
 
 def test_the_oldest_waiting_events_go_first(monkeypatch):
     monkeypatch.setattr(game_module, "MAX_WAITING_EVENTS", 3)
-    updates = Updates()
-    updates.add(update("a", "b", dropped=1))
-    updates.add(update("c", "d", "e"))
-    taken = updates.take()
+    inbox = Inbox()
+    inbox.add_update(update("a", "b", dropped=1))
+    inbox.add_update(update("c", "d", "e"))
+    taken = inbox.take()
     assert [event["event"] for event in taken["events"]] == ["c", "d", "e"]
     assert taken["dropped_events"] == 3
-
-
-def test_a_new_game_starts_without_the_last_ones_updates():
-    async def scenario():
-        async with bridge() as (game, client):
-            widget = await FakeGame.join(game.port)
-            await widget.send(update("game_over", reason="event"))
-            await widget.leave()
-            await until(lambda: not game.connected)
-            await FakeGame.join(game.port)
-            assert (await call(client, "wait_for_update", timeout_seconds=0.05))["timed_out"]
-
-    asyncio.run(scenario())
 
 
 class Outbox:
@@ -303,15 +213,16 @@ class Outbox:
     async def send(self, item):
         await self.sent.put(item.message.params)
 
+    async def next(self):
+        return await asyncio.wait_for(self.sent.get(), 5)
+
 
 def test_the_channel_waits_for_claude_to_go_quiet():
     async def scenario():
         outbox = Outbox()
-        async with bridge(outbox, channel=True, quiet_seconds=0.3) as (game, client):
-            widget = await FakeGame.join(game.port)
-            await client.list_tools()
-            await widget.send(update("game_start", reason="event", time=1))
-            first = await asyncio.wait_for(outbox.sent.get(), 5)
+        async with match(outbox=outbox, channel=True, quiet_seconds=0.3) as (_, player, client):
+            await player.send(update("game_start", reason="event", time=1))
+            first = await outbox.next()
             assert first["meta"] == {"reason": "event"}
             assert json.loads(first["content"]) == {
                 "summary": {"time": 1},
@@ -320,16 +231,188 @@ def test_the_channel_waits_for_claude_to_go_quiet():
             }
 
             asked = asyncio.create_task(call(client, "get_summary"))
-            request = await widget.receive()
-            await widget.send(update("unit_idle", reason="event", time=2))
-            await widget.send(update("under_attack", time=3))
+            request = await player.receive()
+            await player.send(update("unit_idle", reason="event", time=2))
+            await player.send(update("under_attack", time=3))
             await asyncio.sleep(0.6)
             assert outbox.sent.empty(), "a call is still running"
-            await widget.send({"type": "response", "id": request["id"], "ok": True, "result": {}})
+            await player.send({"type": "response", "id": request["id"], "ok": True, "result": {}})
             await asked
             assert outbox.sent.empty(), "the call only just ended"
-            second = await asyncio.wait_for(outbox.sent.get(), 5)
+            second = await outbox.next()
             events = json.loads(second["content"])["events"]
             assert [event["event"] for event in events] == ["unit_idle", "under_attack"]
+
+    asyncio.run(scenario())
+
+
+def test_two_llms_play_their_own_teams():
+    async def scenario():
+        game = await FakeGame.start()
+        async with server_for(game.port) as red, server_for(game.port, name="blue") as blue:
+            players = [await game.join(team_id=1), await game.join(team_id=2)]
+            players.sort(key=lambda player: player.hello["name"], reverse=True)
+            assert [player.hello for player in players] == [
+                {"type": "hello", "protocol": 2, "name": "claude-code"},
+                {"type": "hello", "protocol": 2, "name": "blue"},
+            ]
+            teams = [(await call(client, "wait_for_update"))["seat"]["team_id"] for client in (red, blue)]
+            assert sorted(teams) == [1, 2]
+            await players[0].send(update(time=10))
+            await players[1].send(update(time=20))
+            assert (await call(red, "wait_for_update"))["summary"] == {"time": 10}
+            assert (await call(blue, "wait_for_update"))["summary"] == {"time": 20}
+        game.server.close()
+
+    asyncio.run(scenario())
+
+
+def test_a_new_team_drops_the_old_ones_updates():
+    async def scenario():
+        async with match() as (_, player, client):
+            await player.send(update("unit_idle", reason="event", time=1))
+            await player.send(seat(2))
+            await player.send(update("under_attack", reason="event", time=2))
+            await asyncio.gather(client.call_tool("get_map", {}), player.answer(ok=True, result={}))
+            await player.send(seat(3))
+            await player.send(update("under_attack", reason="event", time=3))
+            await asyncio.sleep(0.05)
+            assert await call(client, "wait_for_update") == {
+                "reason": "seat",
+                "seat": told(3),
+                "summary": {"time": 3},
+                "events": [{"event": "under_attack"}],
+                "dropped_events": 0,
+            }
+
+    asyncio.run(scenario())
+
+
+def test_any_tool_tells_of_a_new_team_once():
+    async def scenario():
+        async with match() as (_, player, client):
+            asked = asyncio.create_task(client.call_tool("get_summary", {}))
+            request = await player.receive()
+            await player.send(seat(2))
+            await player.send({"type": "response", "id": request["id"], "ok": True, "result": {"team_id": 1}})
+            result, news = (await asked).content
+            assert json.loads(result.text) == {"team_id": 1}
+            assert json.loads(news.text) == {"seat": told(2)}
+            again, _ = await asyncio.gather(client.call_tool("get_map", {}), player.answer(ok=True, result={}))
+            assert len(again.content) == 1
+
+    asyncio.run(scenario())
+
+
+def test_losing_the_team():
+    async def scenario():
+        async with match() as (_, player, client):
+            await player.send({"type": "seat", "reason": "The player took it."})
+            assert await call(client, "wait_for_update") == {
+                "reason": "seat",
+                "seat": {"problem": "The player took it."},
+            }
+            assert "The player took it." in await call(client, "get_summary")
+            assert "took it" in (await call(client, "wait_for_update", timeout_seconds=0.05))["problem"]
+            await player.send(seat(1))
+            assert (await call(client, "wait_for_update"))["seat"] == told(1)
+
+    asyncio.run(scenario())
+
+
+def test_a_client_that_never_had_a_team_waits_for_one():
+    async def scenario():
+        game = await FakeGame.start()
+        async with server_for(game.port) as client:
+            player = await game.join()
+            result = await call(client, "wait_for_update", timeout_seconds=0.1)
+            assert result["timed_out"] and "You have no team. Wait." in result["problem"]
+            await player.send(seat(4))
+            assert (await call(client, "wait_for_update"))["seat"] == told(4)
+        game.server.close()
+
+    asyncio.run(scenario())
+
+
+def test_reconnecting_to_the_same_match_keeps_the_seat():
+    async def scenario():
+        async with match() as (game, player, client):
+            await player.send(update("unit_idle", reason="event"))
+            await player.leave()
+            player = await game.join(team_id=1)
+            assert player.hello["previous"] == {"game_id": "match 1", "team_id": 1}
+            await asyncio.sleep(0.05)
+            waiting = await call(client, "wait_for_update")
+            assert waiting["events"] == [{"event": "unit_idle"}]
+            assert "seat" not in waiting
+
+    asyncio.run(scenario())
+
+
+def test_the_same_team_in_a_new_match_is_a_new_seat():
+    async def scenario():
+        async with match() as (game, player, client):
+            await player.send(update("game_over", reason="event"))
+            await player.leave()
+            game.game_id = "match 2"
+            await game.join(team_id=1)
+            await asyncio.sleep(0.05)
+            assert await call(client, "wait_for_update") == {"reason": "seat", "seat": told(1)}
+
+    asyncio.run(scenario())
+
+
+def test_calls_without_a_game_say_so():
+    async def scenario():
+        async with match() as (game, player, client):
+            asked = asyncio.create_task(call(client, "get_summary"))
+            await player.receive()
+            game.server.close()
+            await player.leave()
+            assert "disconnected" in await asked
+            assert "No game is connected" in await call(client, "get_summary")
+            result = await call(client, "wait_for_update", timeout_seconds=0.05)
+            assert "No game is connected" in result["problem"]
+
+    asyncio.run(scenario())
+
+
+def test_the_llm_reads_why_the_game_refused():
+    async def scenario():
+        game = await FakeGame.start()
+        async with server_for(game.port) as client:
+            player = await game.connection()
+            await player.receive()
+            await player.send({"type": "rejected", "reason": "this game speaks protocol 3, not 2"})
+            assert await player.receive() is None
+            assert "speaks protocol 3" in await call(client, "get_summary")
+            await game.join(team_id=1)
+            assert (await call(client, "wait_for_update"))["seat"] == told(1)
+        game.server.close()
+
+    asyncio.run(scenario())
+
+
+def test_bad_lines_from_the_game():
+    async def scenario():
+        async with match() as (game, player, client):
+            await player.send_line(b"not json")
+            await player.send({"type": "new_thing"})
+            await player.send(update(time=3))
+            assert (await call(client, "wait_for_update"))["summary"] == {"time": 3}
+            player.writer.write(b"x" * (2**20 + 100_000))
+            await game.join(team_id=1)
+
+    asyncio.run(scenario())
+
+
+def test_the_channel_tells_of_a_new_team():
+    async def scenario():
+        outbox = Outbox()
+        async with match(outbox=outbox, channel=True, quiet_seconds=0.05) as (_, player, _client):
+            await player.send(seat(2))
+            pushed = await outbox.next()
+            assert pushed["meta"] == {"reason": "seat"}
+            assert json.loads(pushed["content"]) == {"seat": told(2)}
 
     asyncio.run(scenario())

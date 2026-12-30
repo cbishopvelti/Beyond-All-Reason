@@ -21,6 +21,10 @@ return {
 		desc = "EasyAI",
 	},
 	{
+		name = "MCPAI",
+		desc = "Played by an AI that you connect over MCP",
+	},
+	{
 		name = "ScavengersAI",
 		desc = "Infinite Games",
 	},

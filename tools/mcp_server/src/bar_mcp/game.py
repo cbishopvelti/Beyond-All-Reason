@@ -1,4 +1,4 @@
-"""The game's side of the server: a TCP listener for the mcp_bridge widget, and the updates it sends.
+"""The game's side of the server: the connection to the mcp_bridge widget, the team it gives, and the updates it sends.
 
 The protocol is described in modules/mcp_bridge/README.md.
 """
@@ -8,20 +8,27 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from dataclasses import dataclass
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
-PROTOCOL = 1
+PROTOCOL = 2
 HOST = "127.0.0.1"
 DEFAULT_PORT = 51235
 MAX_LINE = 1024 * 1024
 
-HELLO_TIMEOUT = 10.0
+RETRY_DELAY = 2.0
+REJECTED_RETRY_DELAY = 10.0
+WELCOME_TIMEOUT = 10.0
 REQUEST_TIMEOUT = 30.0
-BIND_RETRY_DELAY = 2.0
 # An LLM that stops listening must not grow this without end. The oldest go first, counted in `dropped_events`.
 MAX_WAITING_EVENTS = 1000
+
+NO_GAME = (
+    "No game is connected. The player has to start a game with no other human players in it, with Inactive AI as the AI of "
+    "each team that an LLM should play, and turn on the MCP Bridge widget in the widget list (F11)."
+)
 
 
 class GameError(Exception):
@@ -35,86 +42,121 @@ def encode(message: dict[str, Any]) -> bytes:
     return line
 
 
-class Updates:
-    """Holds the updates nobody has read yet, merged into one."""
+@dataclass(frozen=True)
+class Seat:
+    """A team in one match."""
+
+    game_id: Any
+    map: Any
+    team_id: int
+    team_name: Any
+
+
+class Inbox:
+    """What the LLM has yet to read: which team it plays, if that changed, and the updates since, merged into one."""
 
     def __init__(self) -> None:
-        self._waiting: dict[str, Any] | None = None
-        self._arrived = asyncio.Event()
+        self.seat: Seat | None = None
+        self.no_seat_reason = "The game has not said which team is yours yet."
+        self._told_seat: Seat | None = None
+        self._update: dict[str, Any] | None = None
+        self._filled = asyncio.Event()
 
-    def add(self, message: dict[str, Any]) -> None:
+    def set_seat(self, seat: Seat | None, reason: str = "") -> None:
+        self.no_seat_reason = reason
+        if seat != self.seat:
+            self.seat = seat
+            self._update = None
+        self._note_filled()
+
+    def add_update(self, message: dict[str, Any]) -> None:
         events = list(message.get("events") or [])
         dropped = message.get("dropped_events") or 0
         reason = message.get("reason", "schedule")
-        if self._waiting is not None:
-            events = self._waiting["events"] + events
-            dropped += self._waiting["dropped_events"]
-            if self._waiting["reason"] == "event":
+        if self._update is not None:
+            events = self._update["events"] + events
+            dropped += self._update["dropped_events"]
+            if self._update["reason"] == "event":
                 reason = "event"
         excess = max(0, len(events) - MAX_WAITING_EVENTS)
-        self._waiting = {
+        self._update = {
             "reason": reason,
             "summary": message.get("summary"),
             "events": events[excess:],
             "dropped_events": dropped + excess,
         }
-        self._arrived.set()
-
-    def clear(self) -> None:
-        self._waiting = None
-        self._arrived.clear()
+        self._note_filled()
 
     async def wait(self) -> None:
-        """Return once there is an update to take."""
-        await self._arrived.wait()
+        """Return once there is something to take."""
+        await self._filled.wait()
 
     def take(self) -> dict[str, Any] | None:
-        update = self._waiting
-        self.clear()
-        return update
+        news = self.take_seat() or {}
+        # A seat outranks the reason of the update that comes with it.
+        news = news | (self._update or {}) | news
+        self._update = None
+        self._note_filled()
+        return news or None
+
+    def take_seat(self) -> dict[str, Any] | None:
+        """The present seat, if the LLM does not know it yet."""
+        if self.seat == self._told_seat:
+            return None
+        self._told_seat = seat = self.seat
+        self._note_filled()
+        if seat is None:
+            return {"reason": "seat", "seat": {"problem": self.no_seat_reason}}
+        return {
+            "reason": "seat",
+            "seat": {"team_id": seat.team_id, "team_name": seat.team_name, "map": seat.map},
+        }
+
+    def _note_filled(self) -> None:
+        if self._update is not None or self.seat != self._told_seat:
+            self._filled.set()
+        else:
+            self._filled.clear()
 
 
 class Game:
-    """Accepts one game at a time and sends it requests."""
+    """Keeps a connection to the game, and sends it requests."""
 
     def __init__(self, port: int = DEFAULT_PORT) -> None:
         self.port = port
-        self.updates = Updates()
-        self.listening = asyncio.Event()
-        self._bind_error: str | None = None
+        self.inbox = Inbox()
+        self._problem: str | None = NO_GAME
         self._writer: asyncio.StreamWriter | None = None
+        self._welcome: dict[str, Any] = {}
+        self._previous: dict[str, Any] | None = None
         self._requests: dict[int, asyncio.Future[Any]] = {}
         self._last_id = 0
 
     @property
-    def connected(self) -> bool:
-        return self._writer is not None
+    def problem(self) -> str | None:
+        """Why the LLM cannot play at present."""
+        if self._problem is not None:
+            return self._problem
+        if self.inbox.seat is None:
+            return f"You have no team. {self.inbox.no_seat_reason} The player gives out teams in the game's MCP panel."
+        return None
 
-    async def listen(self) -> None:
-        """Serve until cancelled. Keeps trying while another process holds the port."""
+    async def play(self, name: str) -> None:
+        """Connect as `name`, and again whenever the game goes away, until cancelled."""
         while True:
+            delay = RETRY_DELAY
             try:
-                server = await asyncio.start_server(self._serve, HOST, self.port, limit=MAX_LINE)
-                break
-            except OSError as error:
-                if self._bind_error is None:
-                    logger.warning("Cannot listen on port %s, retrying: %s", self.port, error)
-                self._bind_error = str(error)
-                await asyncio.sleep(BIND_RETRY_DELAY)
-        self._bind_error = None
-        self.port = server.sockets[0].getsockname()[1]
-        self.listening.set()
-        logger.info("Waiting for the game on %s:%s", HOST, self.port)
-        try:
-            await asyncio.Event().wait()
-        finally:
-            server.close()
-            if self._writer is not None:
-                self._writer.close()
+                if not await self._connect(name):
+                    delay = REJECTED_RETRY_DELAY
+            except (OSError, ValueError) as error:
+                # ValueError is a line over the limit, after which the stream cannot be followed.
+                logger.debug("No connection to the game: %s", error)
+                self._problem = NO_GAME
+            await asyncio.sleep(delay)
 
     async def request(self, method: str, params: dict[str, Any]) -> Any:
-        if self._writer is None:
-            raise GameError(self._why_not_connected())
+        if self._writer is None or self.problem is not None:
+            raise GameError(self.problem or NO_GAME)
         self._last_id += 1
         request_id = self._last_id
         line = encode({"type": "request", "id": request_id, "method": method, "params": params})
@@ -132,56 +174,36 @@ class Game:
         finally:
             del self._requests[request_id]
 
-    def _why_not_connected(self) -> str:
-        if self._bind_error is not None:
-            return (
-                f"This server cannot listen on port {self.port} ({self._bind_error}). Another copy of it may be "
-                "running: stop that one, or set BAR_MCP_PORT here and MCPBridgePort in the game to another port."
-            )
-        return (
-            "No game is connected. The player has to start a game with no other human players in it, "
-            "and turn on the MCP Bridge widget in the widget list (F11)."
-        )
-
-    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    async def _connect(self, name: str) -> bool:
+        """Stay connected as long as the game does. Returns whether it let us in."""
+        reader, writer = await asyncio.open_connection(HOST, self.port, limit=MAX_LINE)
         try:
-            if await self._greet(reader, writer):
-                try:
-                    await self._read(reader)
-                finally:
-                    self._disconnect()
-        except (ConnectionError, ValueError) as error:
-            # ValueError is a line over the limit, after which the stream cannot be followed.
-            logger.warning("Closing the connection: %s", error)
+            hello = {"type": "hello", "protocol": PROTOCOL, "name": name}
+            if self._previous is not None:
+                hello["previous"] = self._previous
+            writer.write(encode(hello))
+            async with asyncio.timeout(WELCOME_TIMEOUT):
+                answer = parse(await reader.readline()) or {}
+            if answer.get("type") == "rejected":
+                problem = f"The game refused the connection: {answer.get('reason')}"
+                if problem != self._problem:
+                    logger.warning("%s", problem)
+                self._problem = problem
+                return False
+            if answer.get("type") != "welcome":
+                self._problem = NO_GAME
+                return True
+            self._welcome = answer
+            self._problem = None
+            self._writer = writer
+            logger.info("Connected to %s on %s", answer.get("game"), answer.get("map"))
+            try:
+                await self._read(reader)
+            finally:
+                self._disconnect()
+            return True
         finally:
             writer.close()
-
-    async def _greet(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> bool:
-        try:
-            async with asyncio.timeout(HELLO_TIMEOUT):
-                hello = parse(await reader.readline())
-        except TimeoutError:
-            return False
-        if hello is None or hello.get("type") != "hello":
-            logger.warning("Closing a connection that did not start with a hello")
-            return False
-
-        reason = None
-        if hello.get("protocol") != PROTOCOL:
-            reason = f"this server speaks protocol {PROTOCOL}, not {hello.get('protocol')}"
-        elif self.connected:
-            reason = "a game is already connected"
-        if reason is not None:
-            logger.warning("Rejecting a game: %s", reason)
-            writer.write(encode({"type": "rejected", "reason": reason}))
-            await writer.drain()
-            return False
-
-        self._writer = writer
-        self.updates.clear()
-        writer.write(encode({"type": "welcome", "protocol": PROTOCOL}))
-        logger.info("Game connected: %s on %s", hello.get("game"), hello.get("map"))
-        return True
 
     async def _read(self, reader: asyncio.StreamReader) -> None:
         while line := await reader.readline():
@@ -189,11 +211,27 @@ class Game:
             if message is None:
                 logger.warning("Ignoring a line that is not a JSON object")
             elif message.get("type") == "update":
-                self.updates.add(message)
+                self.inbox.add_update(message)
             elif message.get("type") == "response":
                 self._answer(message)
+            elif message.get("type") == "seat":
+                self._sit(message)
             else:
                 logger.warning("Ignoring a message of type %r", message.get("type"))
+
+    def _sit(self, message: dict[str, Any]) -> None:
+        team_id = message.get("team_id")
+        if team_id is None:
+            reason = str(message.get("reason") or "The game gave no reason.")
+            logger.info("No team: %s", reason)
+            self.inbox.set_seat(None, reason)
+            return
+        game_id = self._welcome.get("game_id")
+        logger.info("Playing team %s", team_id)
+        self._previous = {"game_id": game_id, "team_id": team_id}
+        self.inbox.set_seat(
+            Seat(game_id, self._welcome.get("map"), team_id, message.get("team_name"))
+        )
 
     def _answer(self, message: dict[str, Any]) -> None:
         answer = self._requests.get(message.get("id"))
@@ -206,6 +244,7 @@ class Game:
 
     def _disconnect(self) -> None:
         self._writer = None
+        self._problem = NO_GAME
         for answer in self._requests.values():
             if not answer.done():
                 answer.set_exception(GameError("The game disconnected before it answered."))

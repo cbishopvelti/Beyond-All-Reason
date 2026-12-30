@@ -1,134 +1,132 @@
 local SpecEnv = VFS.Include("spec/support/spec_env.lua")
 
-local MY_TEAM, ENEMY_TEAM = 0, 1
-local BUILDER, TANK = 1, 2
+local OWN_TEAM, RED, BLUE, OTHER_AI = 0, 1, 2, 3
+local GAME_ID = "engine id"
 
 describe("MCP Bridge widget", function()
 	local widget ---@type table<string, any>
-	local line ---@type McpConnectionCallbacks the connection's callbacks, called as the server would
-	local sent ---@type table[]
+	local bridge ---@type table what the panel reads
+	local globals ---@type table<string, function> what the gadget calls
+	local listener ---@type McpListenerCallbacks called as the clients would
+	local sent ---@type table<integer, table[]> by client
+	local closed ---@type table<integer, boolean>
 	local removed ---@type boolean
 	local players ---@type table<integer, { spectator: boolean }>
-	local idle ---@type table<integer, boolean>
-	local queries ---@type table<string, fun(params: table): table?, string?>
+	local luaAIs ---@type table<integer, string>
+	local engineAIs ---@type table<integer, string>
+	local dead ---@type table<integer, boolean>
+	local commands ---@type string[]
+	local savedConfig ---@type table?
 
 	local function start()
-		widget, sent, removed = {}, {}, false
+		widget, globals, sent, closed, removed, commands = {}, {}, {}, {}, false, {}
+		local WG = {}
 		local env = SpecEnv.new({
 			widget = widget,
+			WG = WG,
 			widgetHandler = {
 				RemoveWidget = function()
 					removed = true
 				end,
+				RegisterGlobal = function(_, name, func)
+					globals[name] = func
+				end,
+				DeregisterGlobal = function(_, name)
+					globals[name] = nil
+				end,
 			},
-			Game = { gameSpeed = 30, gameName = "BAR", mapName = "Map" },
-			UnitDefs = {
-				[BUILDER] = { name = "armck" },
-				[TANK] = { name = "armstump" },
-			},
+			Game = { gameName = "BAR", mapName = "Map" },
+			UnitDefs = {},
 			includes = {
-				["modules/mcp_bridge/queries.lua"] = queries,
-				["modules/mcp_bridge/orders.lua"] = {},
-				["modules/mcp_bridge/unit_kinds.lua"] = {
-					NeedsOrders = function(unitDefID)
-						return unitDefID == BUILDER
-					end,
-				},
-				["modules/unit_idle_states.lua"] = {
-					IsIdle = function(unitID)
-						return idle[unitID] == true
-					end,
-				},
-				["modules/mcp_bridge/connection.lua"] = {
-					new = function(_, callbacks)
-						line = callbacks
+				["modules/mcp_bridge/listener.lua"] = {
+					new = function(port, callbacks)
+						listener = callbacks
 						return {
+							port = port,
+							listening = true,
 							update = function() end,
-							close = function() end,
-							send = function(_, text)
-								sent[#sent + 1] = Json.decode(text)
+							shutdown = function() end,
+							close = function(_, clientID)
+								closed[clientID] = true
+								callbacks.onClose(clientID)
+							end,
+							send = function(_, clientID, text)
+								sent[clientID] = sent[clientID] or {}
+								table.insert(sent[clientID], Json.decode(text))
 							end,
 						}
 					end,
 				},
 			},
 			Spring = {
-				Log = function() end,
 				IsReplay = function()
 					return false
 				end,
 				GetSpectatingState = function()
-					return false
+					return players[0].spectator
 				end,
 				GetLocalPlayerID = function()
 					return 0
 				end,
 				GetLocalTeamID = function()
-					return MY_TEAM
-				end,
-				GetLocalAllyTeamID = function()
-					return 0
+					return OWN_TEAM
 				end,
 				GetPlayerList = function()
-					local list = {}
-					for playerID in pairs(players) do
-						list[#list + 1] = playerID
-					end
-					return list
+					return table.sortedKeys(players)
 				end,
 				GetPlayerInfo = function(playerID)
-					return "Name", true, players[playerID].spectator
+					return "Chris", true, players[playerID].spectator, OWN_TEAM
+				end,
+				GetTeamList = function()
+					return { OWN_TEAM, RED, BLUE, OTHER_AI }
+				end,
+				GetTeamLuaAI = function(teamID)
+					return luaAIs[teamID] or ""
+				end,
+				GetAIInfo = function(teamID)
+					return 0, "Name", 0, engineAIs[teamID]
+				end,
+				GetTeamInfo = function(teamID)
+					return teamID, 0, dead[teamID] or false, luaAIs[teamID] ~= nil, "Cortex", teamID
+				end,
+				GetGameRulesParam = function(name)
+					return ({ ainame_1 = "Red", ainame_2 = "Blue", GameID = GAME_ID })[name]
 				end,
 				GetConfigInt = function(_, default)
 					return default
 				end,
-				GetGameFrame = function()
-					return 300
-				end,
-				GetTeamResources = function()
-					return 500, 1000
-				end,
-				GetTeamUnitsByDefs = function()
-					return { 11 }
-				end,
-				GetUnitDefID = function()
-					return BUILDER
-				end,
-				GetUnitIsDead = function()
-					return false
-				end,
-				GetUnitPosition = function()
-					return 10.6, 0, 20.2
-				end,
-				AreTeamsAllied = function(a, b)
-					return a == b
+				SendCommands = function(command)
+					commands[#commands + 1] = command
 				end,
 			},
 		})
 		SpecEnv.include(env, "modules/mcp_bridge/widgets/api_mcp_bridge.lua")
+		if savedConfig then
+			widget:SetConfigData(savedConfig)
+		end
 		widget:Initialize()
+		bridge = WG.mcpBridge
 	end
 
-	local function connect()
-		line.onOpen()
-		line.onLine('{"type":"welcome","protocol":1}')
-		sent = {}
+	---@return table seat the seat message that the client got
+	---@return table welcome
+	local function connect(clientID, previous, name)
+		local hello = { type = "hello", protocol = 2, name = name or "claude-code", previous = previous }
+		listener.onLine(clientID, Json.encode(hello))
+		local welcome, seat = sent[clientID][1], sent[clientID][2]
+		sent[clientID] = {}
+		return seat, welcome
+	end
+
+	local function request(clientID, method, params)
+		listener.onLine(clientID, Json.encode({ type = "request", id = 7, method = method, params = params }))
+		return table.remove(sent[clientID] or {})
 	end
 
 	before_each(function()
 		players = { [0] = { spectator = false } }
-		idle = {}
-		queries = {
-			get_summary = function()
-				return { marker = true }
-			end,
-			explode = function()
-				error("boom")
-			end,
-			fail = function()
-				return nil, "Not visible"
-			end,
-		}
+		luaAIs = { [RED] = "MCPAI", [BLUE] = "MCPAI", [OTHER_AI] = "SimpleAI" }
+		dead, engineAIs, savedConfig = {}, {}, nil
 	end)
 
 	it("runs with spectators, and stops once another player joins", function()
@@ -146,55 +144,182 @@ describe("MCP Bridge widget", function()
 		assert.is_true(removed)
 	end)
 
-	it("introduces itself first, and answers nothing before it is welcome", function()
-		start()
-		line.onOpen()
-		line.onLine('{"type":"request","id":1,"method":"get_summary"}')
-		assert.equal(1, #sent)
-		assert.equal("hello", sent[1].type)
+	describe("handing out teams", function()
+		it("gives each client an MCPAI team, and leaves the player's own to the player", function()
+			start()
+			assert.same({ type = "seat", team_id = RED, team_name = "Red" }, (connect(1)))
+			assert.equal(BLUE, connect(2).team_id)
+			local seat = connect(3)
+			assert.is_nil(seat.team_id)
+			assert.is_string(seat.reason)
+		end)
+
+		it("gives the player's own team where there is no MCPAI team", function()
+			luaAIs = {}
+			start()
+			assert.equal(OWN_TEAM, connect(1).team_id)
+			assert.is_nil(connect(2).team_id)
+		end)
+
+		it("counts teams with the lobby's Inactive AI in, but none with another AI", function()
+			luaAIs, engineAIs = {}, { [RED] = "BARb", [BLUE] = "NullAI" }
+			start()
+			assert.equal(BLUE, connect(1).team_id)
+			assert.is_nil(connect(2).team_id)
+		end)
+
+		it("has only the MCPAI teams when the player spectates", function()
+			players[0].spectator = true
+			start()
+			local teams = bridge.GetTeams()
+			assert.same({ RED, BLUE }, { teams[1].teamID, teams[2].teamID })
+			assert.is_nil(teams[3])
+		end)
+
+		it("offers no dead team", function()
+			dead[RED] = true
+			start()
+			assert.equal(BLUE, connect(1).team_id)
+		end)
+
+		it("gives a client its earlier team back, but only from the same match", function()
+			start()
+			local _, welcome = connect(1, { game_id = "another", team_id = BLUE })
+			assert.equal(RED, bridge.GetClients()[1].teamID)
+			assert.equal(BLUE, connect(2, { game_id = welcome.game_id, team_id = BLUE }).team_id)
+		end)
+
+		it("still knows the match after a reload of LuaUI, and tells another match apart", function()
+			start()
+			local _, before = connect(1)
+			savedConfig = widget:GetConfigData()
+			start()
+			local _, after = connect(1)
+			assert.equal(before.game_id, after.game_id)
+
+			savedConfig.engineMatchID = "another"
+			start()
+			_, after = connect(1)
+			assert.are_not.equal(before.game_id, after.game_id)
+		end)
 	end)
 
-	it("answers each request with its result or a reason", function()
-		start()
-		connect()
-		for id, method in ipairs({ "get_summary", "fail", "explode", "missing" }) do
-			line.onLine(string.format('{"type":"request","id":%d,"method":"%s","params":{}}', id, method))
-		end
-		assert.same({ type = "response", id = 1, ok = true, result = { marker = true } }, sent[1])
-		assert.same({ type = "response", id = 2, ok = false, error = "Not visible" }, sent[2])
-		for i = 3, 4 do
-			assert.equal(i, sent[i].id)
-			assert.is_false(sent[i].ok)
-			assert.is_string(sent[i].error)
-		end
-	end)
-
-	it("reports a builder that runs out of orders once", function()
-		start()
-		connect()
-		idle[11] = true
-		for second = 1, 60 do
-			widget:GameFrame(300 + second * 30)
-		end
-		local reported = 0
-		for _, message in ipairs(sent) do
-			for _, event in ipairs(message.events) do
-				assert.equal("unit_idle", event.event)
-				assert.same({ 11, "armck", 10, 20 }, { event.unit_id, event.name, event.x, event.z })
-				reported = reported + 1
+	describe("greeting", function()
+		it("turns away another protocol with a reason, and anything else without a word", function()
+			start()
+			listener.onLine(1, '{"type":"hello","protocol":1,"name":"old"}')
+			assert.equal("rejected", sent[1][1].type)
+			assert.is_true(closed[1])
+			for clientID, line in pairs({ [2] = "POST / HTTP/1.1", [3] = '{"type":"request","id":1}', [4] = "[]" }) do
+				listener.onLine(clientID, line)
+				assert.is_nil(sent[clientID])
+				assert.is_true(closed[clientID])
 			end
-		end
-		assert.equal(1, reported)
+			assert.same({}, bridge.GetClients())
+		end)
+
+		it("makes names unique and fit for the screen", function()
+			start()
+			connect(1, nil, "claude-code")
+			connect(2, nil, "claude-code")
+			connect(3, nil, "\255\1\2\3red\n")
+			connect(4, nil, "\27")
+			local names = {}
+			for i, client in ipairs(bridge.GetClients()) do
+				names[i] = client.name
+			end
+			assert.same({ "claude-code", "claude-code 2", "red", "MCP client" }, names)
+		end)
 	end)
 
-	it("tells the end of the game once, at once", function()
+	describe("requests", function()
+		it("go to the gadget with the client's team, once", function()
+			start()
+			connect(1)
+			connect(2)
+			assert.is_nil(request(2, "get_unit", { unit_id = 5 }))
+			local seats, taken = globals.McpTake()
+			assert.equal(2, #seats)
+			assert.same(
+				{ { clientID = 2, teamID = BLUE, id = 7, method = "get_unit", params = { unit_id = 5 } } },
+				taken
+			)
+			assert.same({}, (select(2, globals.McpTake())))
+		end)
+
+		it("fail without a team, or without a method", function()
+			start()
+			connect(1)
+			assert.is_false(request(1, nil).ok)
+			bridge.Assign(RED, nil)
+			assert.is_false(request(1, "get_summary").ok)
+			assert.same({}, (select(2, globals.McpTake())))
+		end)
+	end)
+
+	describe("set_game_speed", function()
+		it("is for a client that plays alone, or that plays the player's team", function()
+			start()
+			connect(1)
+			assert.is_false(request(1, "set_game_speed", { speed = 2 }).ok)
+			bridge.Assign(OWN_TEAM, 1)
+			assert.same({ requested = { speed = 2 } }, request(1, "set_game_speed", { speed = 2 }).result)
+			assert.same({ "setspeed 2" }, commands)
+			connect(2)
+			assert.is_false(request(1, "set_game_speed", { speed = 3 }).ok)
+		end)
+
+		it("is open to the only client while the player spectates, within limits", function()
+			players[0].spectator = true
+			start()
+			connect(1)
+			assert.is_true(request(1, "set_game_speed", { paused = true }).ok)
+			assert.is_false(request(1, "set_game_speed", { speed = 500 }).ok)
+			assert.is_false(request(1, "set_game_speed", { paused = "yes" }).ok)
+			assert.same({ "pause 1" }, commands)
+		end)
+	end)
+
+	it("delivers an update only while the client still has the seat it was made for", function()
 		start()
-		connect()
-		widget:TeamDied(ENEMY_TEAM)
-		assert.equal(0, #sent)
-		widget:TeamDied(MY_TEAM)
-		widget:GameOver({ 1 })
-		assert.equal(1, #sent)
-		assert.is_false(sent[1].events[1].won)
+		connect(1)
+		local seatID = globals.McpTake()[1].seatID
+		globals.McpDeliver(1, { type = "update" }, seatID)
+		assert.equal(1, #sent[1])
+		bridge.Assign(BLUE, 1)
+		sent[1] = {}
+		globals.McpDeliver(1, { type = "update" }, seatID)
+		globals.McpDeliver(1, { type = "response", id = 7 })
+		assert.same({ { type = "response", id = 7 } }, sent[1])
+		listener.onClose(1)
+		globals.McpDeliver(1, { type = "response", id = 8 })
+		assert.equal(1, #sent[1])
+	end)
+
+	it("tells the panel who plays what, and when that changes", function()
+		start()
+		local version = bridge.GetVersion()
+		local function changed()
+			local before = version
+			version = bridge.GetVersion()
+			return version ~= before
+		end
+		connect(1)
+		assert.is_true(changed())
+		assert.is_false(changed())
+		assert.same({
+			{ teamID = OWN_TEAM, name = "Chris", isOwn = true },
+			{ teamID = RED, name = "Red", isOwn = false, clientID = 1 },
+			{ teamID = BLUE, name = "Blue", isOwn = false },
+		}, bridge.GetTeams())
+
+		bridge.Assign(BLUE, 1)
+		assert.is_true(changed())
+		assert.same({ { clientID = 1, name = "claude-code", teamID = BLUE } }, bridge.GetClients())
+		bridge.Assign(RED, 99)
+		assert.is_false(changed())
+		listener.onClose(1)
+		assert.is_true(changed())
+		assert.same({}, bridge.GetClients())
 	end)
 end)

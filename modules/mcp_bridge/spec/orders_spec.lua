@@ -29,15 +29,15 @@ local CMD = {
 local WANT_CLOAK = 37382
 
 describe("MCP bridge orders", function()
-	local orders ---@type table<string, fun(params: table): table?, string?>
+	local orders ---@type table<string, fun(teamID: integer, params: table): table?, string?>
+	local OrderMessage ---@type table
 	local given ---@type table[]
-	local commands ---@type string[]
 	local units ---@type table<integer, { team: integer, def: integer }>
 	local blocked, frame ---@type boolean, integer
 	local queue ---@type table[] what the simulation holds for every unit
 
 	before_each(function()
-		given, commands, blocked, frame, queue = {}, {}, false, 100, {}
+		given, blocked, frame, queue = {}, false, 100, {}
 		units = {
 			[11] = { team = MY_TEAM, def = BUILDER },
 			[12] = { team = MY_TEAM, def = FACTORY },
@@ -47,7 +47,6 @@ describe("MCP bridge orders", function()
 		local env = SpecEnv.new({
 			CMD = CMD,
 			GameCMD = { WANT_CLOAK = WANT_CLOAK },
-			WG = {},
 			BAR = { Utilities = { GetFootprintSize = BuildFunctions.GetFootprintSize } },
 			Game = { gameSpeed = 30, maxUnits = MAX_UNITS, mapSizeX = 4096, mapSizeZ = 2048 },
 			UnitDefs = {
@@ -60,9 +59,6 @@ describe("MCP bridge orders", function()
 			Spring = {
 				GetGameFrame = function()
 					return frame
-				end,
-				GetLocalTeamID = function()
-					return MY_TEAM
 				end,
 				GetUnitTeam = function(unitID)
 					return units[unitID] and units[unitID].team
@@ -94,19 +90,19 @@ describe("MCP bridge orders", function()
 				TestBuildOrder = function()
 					return blocked and 0 or 2
 				end,
-				GiveOrderToUnitArray = function(unitIDs, cmdID, params, options)
-					given[#given + 1] = { unitIDs, cmdID, params, options }
-				end,
-				SendCommands = function(command)
-					commands[#commands + 1] = command
+				SendLuaRulesMsg = function(message)
+					local order = assert(OrderMessage.Decode(message))
+					assert.equal(MY_TEAM, order.teamID)
+					given[#given + 1] = { order.unitIDs, order.commandID, order.params, order.options }
 				end,
 			},
 		})
+		OrderMessage = SpecEnv.include(env, "modules/mcp_bridge/order_message.lua")
 		orders = SpecEnv.include(env, "modules/mcp_bridge/orders.lua")
 	end)
 
 	local function give(order)
-		local result = orders.give_orders({ orders = { order } })
+		local result = orders.give_orders(MY_TEAM, { orders = { order } })
 		return assert(result).results[1]
 	end
 
@@ -216,7 +212,7 @@ describe("MCP bridge orders", function()
 	end)
 
 	it("carries on with the other orders after a bad one", function()
-		local result = orders.give_orders({
+		local result = orders.give_orders(MY_TEAM, {
 			orders = {
 				{ unit_ids = { 21 }, command = "stop" },
 				{ unit_ids = { 13 }, command = "stop" },
@@ -229,17 +225,9 @@ describe("MCP bridge orders", function()
 
 	it("gives nothing before the game starts", function()
 		frame = 0
-		local result, err = orders.give_orders({ orders = { { unit_ids = { 13 }, command = "stop" } } })
+		local result, err = orders.give_orders(MY_TEAM, { orders = { { unit_ids = { 13 }, command = "stop" } } })
 		assert.is_nil(result)
 		assert.is_string(err)
 		assert.same({}, given)
-	end)
-
-	it("sets speed and pause, and refuses values out of range", function()
-		orders.set_game_speed({ speed = 2, paused = false })
-		assert.same({ "setspeed 2", "pause 0" }, commands)
-		assert.is_nil((orders.set_game_speed({ speed = 500 })))
-		assert.is_nil((orders.set_game_speed({ paused = "yes" })))
-		assert.equal(2, #commands)
 	end)
 end)

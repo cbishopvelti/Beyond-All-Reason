@@ -1,6 +1,6 @@
 # BAR MCP server
 
-Lets an LLM play your team in a Beyond All Reason game. It is the server half of the
+Lets LLMs play in a Beyond All Reason match, each with its own team. It is the server half of the
 [MCP bridge](../../modules/mcp_bridge/README.md), which describes the game half and the protocol between them.
 
 ## Setup
@@ -25,12 +25,35 @@ For a client with a JSON configuration:
 }
 ```
 
-Then start a game against AIs, turn on the MCP Bridge widget in the widget list (F11), and ask the LLM to play. The game and the server may start
-in either order, and each reconnects when the other restarts.
+Then start a match in one of two ways, and turn on the MCP Bridge widget in the widget list (F11):
 
-The server listens on `127.0.0.1:51235`. To use another port, set `BAR_MCP_PORT` for the server and `MCPBridgePort` in
-the game. One server and one game hold a port at a time: a second server says so in its tool results, and takes over when
-the first stops.
+- **An LLM plays a team of its own.** In the lobby, add `Inactive AI` for that team. You play another team, or
+  spectate.
+- **An LLM plays your team.** Leave `Inactive AI` out.
+
+Ask the LLM to play. The game and the server may start in either order, and the server connects again when the game
+restarts.
+
+### Several AIs at once
+
+Every session of an MCP client starts its own server, and plays one team. So for two LLMs, add two `Inactive AI` teams in the
+lobby and open two sessions, of the same client or of different ones. All of them connect to the one game, with no
+further setup.
+
+Each gets a free team of these as it connects. The MCP panel in the game shows who plays what, and lets you change it. The
+LLM is told its team when it gets one, and again when that changes.
+
+The panel lists a session under its client's name, such as `claude-code`. To choose the name, add `--name` to the end of
+the command:
+
+```sh
+claude mcp add beyond-all-reason -- uv run --directory /path/to/BAR.sdd/tools/mcp_server bar-mcp --name red
+```
+
+### Port
+
+The game listens on `127.0.0.1:51235`. To use another port, set `MCPBridgePort` in the game and `BAR_MCP_PORT` for every
+server.
 
 ## Tools
 
@@ -41,7 +64,7 @@ and parameters. When a call fails, the LLM gets the reason as the tool's result.
 
 The game sends an update on a schedule and when something important happens; `set_updates` changes both. Updates that
 arrive while the LLM is busy are merged into one, with the newest summary and all events. Past 1000 events, the oldest
-are dropped and counted in `dropped_events`.
+are dropped and counted in `dropped_events`. When the LLM's team changes, updates about the earlier team are dropped.
 
 | Mode | How the LLM gets updates | Works in |
 | --- | --- | --- |
@@ -71,11 +94,11 @@ call for 5 seconds.
 uv run pytest
 ```
 
-The tests start the server as a client would, and play the game's part over a socket. They need no game.
+The tests run the server between an MCP client and a simulated game on a socket. They need no game.
 
 | File | Holds |
 | --- | --- |
-| `src/bar_mcp/game.py` | The listener for the game, requests to it, and merging of updates |
+| `src/bar_mcp/game.py` | The connection to the game, the team it gives, requests, and merging of updates |
 | `src/bar_mcp/tools.py` | The tools' descriptions and parameters |
 | `src/bar_mcp/server.py` | The MCP server, `wait_for_update`, the channel, and the command line |
 
