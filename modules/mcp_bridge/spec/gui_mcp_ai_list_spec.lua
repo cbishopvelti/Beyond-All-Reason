@@ -10,6 +10,7 @@ describe("MCP AI List, the lobby add-on", function()
 	local selector ---@type table? on the player's row
 	local codeButtons ---@type table<string, table> on the rows of AIs, by name
 	local dialog ---@type table? the window that is open
+	local area ---@type table the text box in the window for the instructions
 	local clipboard ---@type string?
 	local settings = {} ---@type table<string, string>
 	local lobbyListeners ---@type table<string, function>
@@ -84,9 +85,6 @@ describe("MCP AI List, the lobby add-on", function()
 		end
 		local function newControl(_, control)
 			control.SetCaption = setCaption
-			control.SetText = function(self, text)
-				self.text = text
-			end
 			if control.name == "mcpCodeButton" then
 				codeButtons[control.parent.user] = control
 			elseif control.parent and control.parent.shown then
@@ -114,13 +112,6 @@ describe("MCP AI List, the lobby add-on", function()
 					Image = { New = function() end },
 					Button = { New = newControl },
 					TextBox = { New = newControl },
-					EditBox = { New = newControl },
-					ScrollPanel = {
-						New = function(_, panel)
-							panel.shown = panel.parent.shown -- so that the rows count as the window's
-							return panel
-						end,
-					},
 					Window = {
 						New = function(_, window)
 							window.shown = {}
@@ -164,6 +155,20 @@ describe("MCP AI List, the lobby add-on", function()
 				["LuaMenu/mcp_bridge/client_names.lua"] = VFS.Include("modules/mcp_bridge/client_names.lua"),
 				["LuaMenu/mcp_bridge/codes.lua"] = VFS.Include("modules/mcp_bridge/codes.lua"),
 				["LuaMenu/mcp_bridge/client_setup.lua"] = VFS.Include("modules/mcp_bridge/client_setup.lua"),
+				["LuaMenu/mcp_bridge/text_area.lua"] = {
+					New = function()
+						local text = ""
+						area = {
+							GetValue = function()
+								return text
+							end,
+							SetValue = function(_, newText)
+								text = newText
+							end,
+						}
+						return area
+					end,
+				},
 				["LuaMenu/mcp_bridge/instructions.lua"] = includedInstructions,
 				["LuaMenu/mcp_bridge/picks.lua"] = VFS.Include("modules/mcp_bridge/lobby/picks.lua"),
 				["LuaMenu/mcp_bridge/listener.lua"] = {
@@ -355,28 +360,11 @@ describe("MCP AI List, the lobby add-on", function()
 	end)
 
 	describe("the instructions", function()
-		---@return string[] rows with text
-		local function readRows()
-			local texts = {}
-			for _, control in ipairs(dialog.shown) do
-				if control.objectOverrideFont == nil and control.height == 28 and control.text ~= "" then
-					texts[#texts + 1] = control.text
-				end
-			end
-			return texts
-		end
-
-		---Opens the window of a player or AI, and replaces all the rows.
+		---Opens the window of a player or AI, and replaces the text.
 		local function write(open, text, button)
 			open()
 			press("Instructions")
-			local isFirst = true
-			for _, control in ipairs(dialog.shown) do
-				if control.height == 28 then
-					control:SetText(isFirst and text or "")
-					isFirst = false
-				end
-			end
+			area:SetValue(text)
 			press(button)
 		end
 
@@ -401,9 +389,9 @@ describe("MCP AI List, the lobby add-on", function()
 			assert.are.equal("Only scout.", getInstructions(1))
 			assert.is_truthy(readDialog():find("Connect a chat to your own player", 1, true))
 			press("Instructions")
-			assert.are.same({ "Only scout." }, readRows())
+			assert.are.equal("Only scout.", area:GetValue())
 			press("Default text")
-			assert.is_true(#readRows() > 3)
+			assert.is_truthy(area:GetValue():find("carry out their orders", 1, true))
 			press("Cancel")
 			assert.are.same({}, read(1))
 		end)
@@ -416,8 +404,8 @@ describe("MCP AI List, the lobby add-on", function()
 			connect(2, "blue", getCode("AI over MCP (2)"))
 			read(1)
 			read(2)
-			write(openAi(1), "Rush.\nThen defend.", "Save for this AI")
-			assert.are.equal("Rush.\nThen defend.", getInstructions(1))
+			write(openAi(1), " Rush.\n\nThen defend.\n", "Save for this AI")
+			assert.are.equal("Rush.\n\nThen defend.", getInstructions(1))
 			assert.are.same({}, read(2))
 			write(openAi(2), "Turtle.", "Save for all AIs")
 			assert.are.equal("Turtle.", getInstructions(1))

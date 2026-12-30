@@ -9,7 +9,6 @@ local Instructions = {}
 local SETTINGS = { helper = "MCPPlayerInstructions", ai = "MCPAiInstructions" } ---@type table<McpRole, string>
 local PIECE_LENGTH = 400 -- the engine cuts a setting off after about 500 characters
 
--- One instruction on each line, short enough for a row in the lobby's window.
 local DEFAULTS = { ---@type table<McpRole, string>
 	helper = [[
 You are the player's assistant. You carry out their orders, on units that they command too.
