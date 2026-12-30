@@ -1,0 +1,212 @@
+local SpecEnv = VFS.Include("spec/support/spec_env.lua")
+
+local MY_TEAM, ENEMY_TEAM = 0, 1
+local BUILDER, FACTORY, SOLAR, TANK = 1, 2, 3, 4
+local MAX_UNITS = 32000
+
+local CMD = {
+	MOVE = 10,
+	PATROL = 15,
+	FIGHT = 16,
+	ATTACK = 20,
+	GUARD = 25,
+	REPAIR = 40,
+	RECLAIM = 90,
+	RESURRECT = 125,
+	CAPTURE = 130,
+	MANUALFIRE = 105,
+	LOAD_UNITS = 75,
+	UNLOAD_UNITS = 80,
+	STOP = 0,
+	WAIT = 5,
+	SELFD = 65,
+	FIRE_STATE = 45,
+	MOVE_STATE = 50,
+	REPEAT = 115,
+	ONOFF = 85,
+}
+local WANT_CLOAK = 37382
+
+describe("MCP bridge orders", function()
+	local orders ---@type table<string, fun(params: table): table?, string?>
+	local given ---@type table[]
+	local commands ---@type string[]
+	local units ---@type table<integer, { team: integer, def: integer }>
+	local blocked, frame ---@type boolean, integer
+
+	before_each(function()
+		given, commands, blocked, frame = {}, {}, false, 100
+		units = {
+			[11] = { team = MY_TEAM, def = BUILDER },
+			[12] = { team = MY_TEAM, def = FACTORY },
+			[13] = { team = MY_TEAM, def = TANK },
+			[21] = { team = ENEMY_TEAM, def = TANK },
+		}
+		local env = SpecEnv.new({
+			CMD = CMD,
+			GameCMD = { WANT_CLOAK = WANT_CLOAK },
+			Game = { maxUnits = MAX_UNITS, mapSizeX = 4096, mapSizeZ = 2048 },
+			UnitDefs = {
+				[BUILDER] = { buildOptions = { SOLAR } },
+				[FACTORY] = { buildOptions = { TANK }, isFactory = true },
+				[SOLAR] = { buildOptions = {} },
+				[TANK] = { buildOptions = {} },
+			},
+			UnitDefNames = { armsolar = { id = SOLAR }, armstump = { id = TANK } },
+			Spring = {
+				GetGameFrame = function()
+					return frame
+				end,
+				GetLocalTeamID = function()
+					return MY_TEAM
+				end,
+				GetUnitTeam = function(unitID)
+					return units[unitID] and units[unitID].team
+				end,
+				GetUnitDefID = function(unitID)
+					return units[unitID].def
+				end,
+				GetUnitIsDead = function()
+					return false
+				end,
+				GetUnitPosition = function(unitID)
+					return units[unitID] and 1
+				end,
+				GetFeaturePosition = function(featureID)
+					return featureID == 5 and 1 or nil
+				end,
+				IsUnitAllied = function(unitID)
+					return units[unitID].team == MY_TEAM
+				end,
+				GetGroundHeight = function()
+					return 50
+				end,
+				Pos2BuildPos = function(_, x, y, z)
+					return x - x % 16, y, z - z % 16
+				end,
+				TestBuildOrder = function()
+					return blocked and 0 or 2
+				end,
+				GiveOrderToUnitArray = function(unitIDs, cmdID, params, options)
+					given[#given + 1] = { unitIDs, cmdID, params, options }
+				end,
+				SendCommands = function(command)
+					commands[#commands + 1] = command
+				end,
+			},
+		})
+		orders = SpecEnv.include(env, "modules/mcp_bridge/orders.lua")
+	end)
+
+	local function give(order)
+		local result = orders.give_orders({ orders = { order } })
+		return assert(result).results[1]
+	end
+
+	it("replaces the queue unless told to append", function()
+		give({ unit_ids = { 13 }, command = "move", x = 100, z = 200 })
+		give({ unit_ids = { 13 }, command = "fight", x = 100, z = 200, queue = true })
+		assert.same({ { 13 }, CMD.MOVE, { 100, 50, 200 }, {} }, given[1])
+		assert.same({ { 13 }, CMD.FIGHT, { 100, 50, 200 }, { "shift" } }, given[2])
+	end)
+
+	it("turns each kind of target into the engine's params", function()
+		local cases = {
+			{ { command = "attack", target_id = 21 }, CMD.ATTACK, { 21 } },
+			{ { command = "attack", x = 1, z = 2 }, CMD.ATTACK, { 1, 50, 2 } },
+			{ { command = "reclaim", feature_id = 5 }, CMD.RECLAIM, { 5 + MAX_UNITS } },
+			{ { command = "reclaim", x = 1, z = 2, radius = 300 }, CMD.RECLAIM, { 1, 50, 2, 300 } },
+			{ { command = "unload", x = 1, z = 2 }, CMD.UNLOAD_UNITS, { 1, 50, 2, 100 } },
+			{ { command = "fire_state", state = "hold_fire" }, CMD.FIRE_STATE, { 0 } },
+			{ { command = "repeat", enabled = true }, CMD.REPEAT, { 1 } },
+			{ { command = "cloak", enabled = false }, WANT_CLOAK, { 0 } },
+			{ { command = "stop" }, CMD.STOP, {} },
+		}
+		for i, case in ipairs(cases) do
+			case[1].unit_ids = { 13 }
+			assert.is_true(give(case[1]).ok)
+			assert.equal(case[2], given[i][2])
+			assert.same(case[3], given[i][3])
+		end
+	end)
+
+	it("gives a build order to the units that can carry it out, on the build grid", function()
+		local result =
+			give({ unit_ids = { 11, 13 }, command = "build", name = "armsolar", x = 105, z = 205, facing = 2 })
+		assert.same({ ok = true, units = 1 }, result)
+		assert.same({ { 11 }, -SOLAR, { 96, 50, 192, 2 }, {} }, given[1])
+	end)
+
+	it("refuses to build where the site is blocked", function()
+		blocked = true
+		local result = give({ unit_ids = { 11 }, command = "build", name = "armsolar", x = 105, z = 205 })
+		assert.is_false(result.ok)
+		assert.is_truthy(result.error:find("find_build_position", 1, true))
+		assert.same({}, given)
+	end)
+
+	it("adds up the factory's steps to the count asked for", function()
+		give({ unit_ids = { 12 }, command = "produce", name = "armstump", count = 47 })
+		local steps = { [""] = 1, shift = 5, ctrl = 20 }
+		local total = 0
+		for _, order in ipairs(given) do
+			assert.equal(-TANK, order[2])
+			total = total + steps[order[4][1] or ""]
+		end
+		assert.equal(47, total)
+	end)
+
+	it("refuses a bad order without giving anything", function()
+		for _, order in ipairs({
+			{ unit_ids = { 21 }, command = "stop" },
+			{ unit_ids = { 13, 99 }, command = "stop" },
+			{ unit_ids = {}, command = "stop" },
+			{ unit_ids = { 13 }, command = "dance" },
+			{ unit_ids = { 13 }, command = "move", x = 5000, z = 1 },
+			{ unit_ids = { 13 }, command = "move", x = 1 },
+			{ unit_ids = { 13 }, command = "attack", target_id = 11 },
+			{ unit_ids = { 13 }, command = "attack", target_id = 99 },
+			{ unit_ids = { 13 }, command = "reclaim", feature_id = 6 },
+			{ unit_ids = { 13 }, command = "fire_state", state = "angry" },
+			{ unit_ids = { 13 }, command = "repeat" },
+			{ unit_ids = { 13 }, command = "build", name = "armsolar", x = 1, z = 1 },
+			{ unit_ids = { 11 }, command = "build", name = "nothing", x = 1, z = 1 },
+			{ unit_ids = { 11 }, command = "produce", name = "armsolar" },
+			{ unit_ids = { 12 }, command = "produce", name = "armstump", count = 101 },
+			"stop",
+		}) do
+			local result = give(order)
+			assert.is_false(result.ok)
+			assert.is_string(result.error)
+		end
+		assert.same({}, given)
+	end)
+
+	it("carries on with the other orders after a bad one", function()
+		local result = orders.give_orders({
+			orders = {
+				{ unit_ids = { 21 }, command = "stop" },
+				{ unit_ids = { 13 }, command = "stop" },
+			},
+		})
+		assert.is_false(assert(result).results[1].ok)
+		assert.is_true(assert(result).results[2].ok)
+		assert.equal(1, #given)
+	end)
+
+	it("gives nothing before the game starts", function()
+		frame = 0
+		local result, err = orders.give_orders({ orders = { { unit_ids = { 13 }, command = "stop" } } })
+		assert.is_nil(result)
+		assert.is_string(err)
+		assert.same({}, given)
+	end)
+
+	it("sets speed and pause, and refuses values out of range", function()
+		orders.set_game_speed({ speed = 2, paused = false })
+		assert.same({ "setspeed 2", "pause 0" }, commands)
+		assert.is_nil((orders.set_game_speed({ speed = 500 })))
+		assert.is_nil((orders.set_game_speed({ paused = "yes" })))
+		assert.equal(2, #commands)
+	end)
+end)

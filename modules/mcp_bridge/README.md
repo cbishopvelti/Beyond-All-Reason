@@ -17,6 +17,7 @@ MCP client  <-- stdio -->  tools/mcp_server  <-- TCP, 127.0.0.1 -->  mcp_bridge 
 | `queries.lua` | Read-only methods |
 | `orders.lua` | Methods that act |
 | `updates.lua` | When an update is sent, and the events it carries |
+| `connection.lua` | The TCP client |
 
 `queries.lua` and `orders.lua` each return a table of `methodName = function(params) return result, err end`. `params` is
 always a table. On failure `result` is `nil` and `err` a sentence the LLM can act on. Neither file touches the socket.
@@ -59,22 +60,23 @@ update, oldest first, capped at 200; `dropped_events` counts what the cap discar
 An update is sent when `interval_seconds` of game time have passed, or when an event named in `wake_on` happens and
 `min_gap_seconds` have passed since the last update. A paused game sends none, except for `game_over`.
 
-Every event has `event`, `frame`, and `time` (game seconds). Similar events within one second are merged, with `count`.
+Every event has `event`, `frame`, and `time` (game seconds). Events in
+the same area merge until they are sent, and `count` says how many there were.
 
 | `event` | Further fields |
 | --- | --- |
 | `game_start` | |
 | `game_over` | `won` (boolean) |
 | `unit_finished` | `unit_id`, `name`, `x`, `z` |
-| `unit_destroyed` | `unit_id`, `name`, `x`, `z`: one of the team's own |
-| `unit_idle` | `unit_id`, `name`, `x`, `z`: a builder or factory with an empty queue |
+| `unit_destroyed` | `unit_id`, `name`, `x`, `z`, `count`: one of the team's own |
+| `unit_idle` | `unit_id`, `name`, `x`, `z`: a builder or factory with an empty queue. Left out if it has orders again |
 | `under_attack` | `x`, `z`, `count`, `names`: own units damaged near a point |
 | `enemy_spotted` | `unit_id`, `name`, `x`, `z`, `count` |
-| `enemy_destroyed` | `unit_id`, `name`, `x`, `z`: only when the player could see it |
+| `enemy_destroyed` | `unit_id`, `name`, `x`, `z`, `count`: only when the player could see it |
 | `resource_low` | `resource`: `metal` or `energy` has run out |
 | `resource_full` | `resource`: storage is full and income is wasted |
 
-Defaults: `interval_seconds` 30, `min_gap_seconds` 5, `wake_on` `game_start`, `game_over`, `under_attack`,
+Defaults: `interval_seconds` 30, `min_gap_seconds` 10, `wake_on` `game_start`, `game_over`, `under_attack`,
 `unit_idle`, `unit_destroyed`.
 
 ## Methods
