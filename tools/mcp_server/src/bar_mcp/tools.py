@@ -380,7 +380,8 @@ class SetGameSpeed(Params):
 class JoinWithCode(Params):
     """Take the team that has this code, from the lobby or the match. The player gives you the code.
 
-    You leave the team you had. The result has your `instructions`, which say what to do next.
+    You leave the team you had. First tell the user what came of it, as `tell_user` in the result says.
+    Then follow the `instructions` there.
     """
 
     code: Annotated[Code, Field(description="Four digits, such as 4827")]

@@ -1,14 +1,14 @@
 -- An add-on for the BAR lobby, which is a program of its own: `bar-mcp --install-lobby` copies this file there, along
 -- with the files it includes. It gives the player and each AI over MCP a code of their own, with which one client takes
--- that place, and shows it on their rows. It also lists the connected clients in the lobby's "Choose AI" window. The match reads
--- the codes and picks from the AIs' options and from a mod option.
+-- that place, and shows it on their rows. The lobby's "Choose AI" window gets a row for an AI over MCP. The match
+-- reads the codes from the AIs' options and from a mod option.
 
 local widget = widget ---@type Widget
 
 function widget:GetInfo()
 	return {
 		name = "MCP AI List",
-		desc = "Lets you pick the AIs that are connected over MCP for teams, and tells them",
+		desc = "Connects chats with Claude or other AIs over MCP to you and to AIs in a skirmish",
 		author = "Chris",
 		date = "December 2026",
 		license = "GNU GPL, v2 or later",
@@ -28,8 +28,8 @@ local TextArea = VFS.Include("LuaMenu/mcp_bridge/text_area.lua", nil, VFS.RAW)
 local PROTOCOL = 2
 local DEFAULT_PORT = 51235
 local MCP_AI = "MCPAI"
-local ROW_PREFIX = "mcp:"
-local ANY_CLIENT = "any"
+local AI_NAME = "AI over MCP"
+local ROW_ID = "mcp:any"
 local SETTINGS_IMAGE = "LuaMenu/images/settings.png" -- the cog that the lobby has beside its own AIs
 local FIRST_POSITION = 0.5 -- in the lobby's order of AIs, where the first has 1
 local SETUP_HELP = [[
@@ -58,12 +58,13 @@ local CONNECTED = [[
 "%s" is connected. You can start the match.
 
 %s]]
+local WAITING = "Waiting for a chat with this code..."
+local WITHOUT_CODE = [[
+%s is connected, but not with this code. Paste the message in that chat. If it takes no code, restart Claude Desktop first.]]
 local HELPER_NEXT = "Once it has started, tell Claude in the chat what to do."
 local AI_NEXT = "If Claude has stopped waiting by then, tell it in the chat that the match has started."
 local INSTRUCTIONS_HELP = [[
 These tell the chat how to behave. It gets them when it joins, when the match starts, and when you change them before that.]]
-local OFFLINE = [[
-The chat picked for this AI is not connected. It plays it again when it joins under its old name.]]
 local MOD_OPTION = "mcp_player_client"
 local SELECTOR_NAME = "mcpHelperSelector"
 local CODE_BUTTON_NAME = "mcpCodeButton"
@@ -77,12 +78,10 @@ local PICKS_SECONDS = 0.5
 local listener ---@type McpListener
 local clients = {} ---@type table<integer, McpLobbyClient> by connection
 local lastUpdate ---@type userdata? an engine timer
-local listWindow ---@type table? the Choose AI window that was opened last
-local buttonsByWindow = setmetatable({}, { __mode = "k" }) ---@type table<table, table<string, table>>
+local hasRow = setmetatable({}, { __mode = "k" }) ---@type table<table, boolean> by Choose AI window
 local originalSetAllyTeam ---@type function?
 local helper ---@type McpHelper
 local selector ---@type table? on the player's own row
-local choices = {} ---@type { mode: string, client: McpLobbyClient? }[] of the selector
 local connectWindow ---@type McpConnectWindow? while it is open
 local picksTimer = 0
 local mcpGames = {} ---@type table<string, boolean> whether the game lists MCPAI
@@ -148,14 +147,16 @@ local function getPick(clientKey)
 	return pick
 end
 
----@param clientKey string
----@return string suffix for the client's name, which says what it does already
-local function getUse(clientKey)
-	local pick = getPick(clientKey)
-	if not pick then
-		return ""
+---@return string names of the clients without a team, or empty
+local function getWaiting()
+	local names = {}
+	for _, client in pairs(clients) do
+		if not getPick(client.clientKey) then
+			names[#names + 1] = '"' .. client.name .. '"'
+		end
 	end
-	return pick.role == "helper" and " (helps you)" or " (plays on Team " .. pick.team .. ")"
+	table.sort(names)
+	return table.concat(names, ", ")
 end
 
 ---@return integer
@@ -336,7 +337,7 @@ local function renewCode(aiName)
 	if aiName then
 		Picks.SetKey(getLobby(), aiName, newCode())
 	else
-		helper = { mode = "code", clientKey = newCode() }
+		helper = { clientKey = newCode() }
 	end
 	picksTimer = PICKS_SECONDS -- tell the clients at once
 end
@@ -354,7 +355,8 @@ local function fillConnectWindow()
 		return
 	end
 	local clientName = getConnected()[clientKey]
-	local shown = clientKey .. " " .. (clientName or "")
+	local waiting = getWaiting()
+	local shown = table.concat({ clientKey, clientName or "", waiting }, "\n")
 	if shown == window.shown then
 		return
 	end
@@ -389,12 +391,11 @@ local function fillConnectWindow()
 	end
 	local role = window.aiName and "ai" or "helper"
 	addText(15, 30, 3, "Connect a chat to " .. (window.aiName or "your own player"))
-	if not clientName and Codes.IsCode(clientKey) then
+	if not clientName then
 		local message = ClientSetup.GetMessage(clientKey, role)
 		addText(60, 40, 4, "Code: " .. clientKey)
 		addText(110, 160, 2, CODE_HELP:format(message))
-		local status = "Waiting for a chat with this code..."
-		addText(280, 30, 2, status)
+		addText(265, 60, 2, waiting ~= "" and WITHOUT_CODE:format(waiting) or WAITING)
 		addButton(dialog, "0%", "27%", "Copy message", "action_button", function(self)
 			Spring.SetClipboard(message)
 			self:SetCaption("Copied")
@@ -403,7 +404,7 @@ local function fillConnectWindow()
 		addWindow("52%", "26%", "First time? Set up", showSetup)
 	else
 		local nextStep = window.aiName and AI_NEXT or HELPER_NEXT
-		addText(60, 200, 2, clientName and CONNECTED:format(clientName, nextStep) or OFFLINE)
+		addText(60, 200, 2, CONNECTED:format(clientName, nextStep))
 		addWindow("44%", "34%", "Instructions", editInstructions)
 		addButton(dialog, "0%", "43%", "Connect another chat", "option_button", function()
 			renewCode(window.aiName)
@@ -425,17 +426,12 @@ end
 -- The Choose AI window --------------------------------------------------------
 
 ---@param window table
----@param clientKey string
----@param name string
-local function addAi(window, clientKey, name)
-	if clientKey ~= ANY_CLIENT and getPick(clientKey) then
-		return -- a client has one team at most
-	end
-	local teamKey = clientKey == ANY_CLIENT and newCode() or clientKey
-	window:AddAi(name, MCP_AI, nil, { mcp_client = teamKey })
+local function addAi(window)
+	local code = newCode()
+	window:AddAi(AI_NAME, MCP_AI, nil, { mcp_client = code })
 	window:HideWindow()
-	local aiName = Picks.GetAis(getLobby())[teamKey]
-	if clientKey == ANY_CLIENT and aiName then
+	local aiName = Picks.GetAis(getLobby())[code]
+	if aiName then
 		showConnect(aiName)
 	end
 end
@@ -496,102 +492,43 @@ local function newSetupButton(window)
 	return button
 end
 
-local function addRow(window, clientKey, tooltip)
-	local isAny = clientKey == ANY_CLIENT
-	local button = newButton(0, isAny and "80%" or "100%", tooltip, function(self)
-		addAi(window, clientKey, self.mcpName)
-	end)
-	buttonsByWindow[window][clientKey] = button
-	window:AddRow(isAny and { newSetupButton(window), button } or { button }, ROW_PREFIX .. clientKey)
-	return button
-end
-
 ---@param window table
-local function refresh(window)
-	if not buttonsByWindow[window] then
-		buttonsByWindow[window] = {}
-		local original = window.ItemInFilter
-		function window:ItemInFilter(rowID)
-			local clientKey = rowID:match("^" .. ROW_PREFIX .. "(.*)$")
-			if clientKey then
-				return clientKey == ANY_CLIENT or getConnected()[clientKey] ~= nil
-			end
-			return original(self, rowID)
-		end
+local function addRow(window)
+	if hasRow[window] then
+		return
 	end
-
-	local buttons = buttonsByWindow[window]
+	hasRow[window] = true
+	local original = window.ItemInFilter
+	function window:ItemInFilter(rowID)
+		return rowID == ROW_ID or original(self, rowID)
+	end
 	local order = WG.Chobby.Configuration.gameConfig.simpleAiOrder or {}
-	for clientKey, name in pairs(getConnected()) do
-		order[ROW_PREFIX .. clientKey] = FIRST_POSITION
-		local button = buttons[clientKey]
-			or addRow(window, clientKey, "Connected over MCP. Plays as an AI of its own in the match.")
-		button.mcpName = name
-		local use = getUse(clientKey)
-		button:SetCaption(name .. (use ~= "" and use or " (MCP)"))
-	end
-	order[ROW_PREFIX .. ANY_CLIENT] = FIRST_POSITION + 0.1
-	local anyButton = buttons[ANY_CLIENT]
-		or addRow(
-			window,
-			ANY_CLIENT,
-			"For a chat that is not connected yet. You get a code, and the chat joins with it."
-		)
-	anyButton.mcpName = "AI over MCP"
-	anyButton:SetCaption("AI over MCP (joins with a code)")
+	order[ROW_ID] = FIRST_POSITION
+	local tooltip = "A chat with Claude or another AI plays this one. You get a code, and the chat joins with it."
+	local button = newButton(0, "80%", tooltip, function()
+		addAi(window)
+	end)
+	button:SetCaption("AI over MCP, such as Claude")
+	window:AddRow({ newSetupButton(window), button }, ROW_ID)
 	window:UpdateFilters()
-end
-
-local function refreshOpenWindow()
-	if listWindow and listWindow.window.visible then
-		refresh(listWindow)
-	end
 end
 
 --------------------------------------------------------------------------------
 -- The rows of the player and the AIs ------------------------------------------
 
-local function getSelectorCaption()
-	if helper.mode == "nobody" then
-		return "AI help: nobody"
-	end
-	local connectedName = getConnected()[helper.clientKey]
-	if connectedName then
-		return "AI help: " .. connectedName
-	end
-	return "AI help: " .. (helper.mode == "code" and "code " .. helper.clientKey or helper.name .. " (offline)")
-end
+local SELECTOR_ITEMS = { "Connect a chat...", "Nobody" }
 
----@param index integer
+---@param index integer in SELECTOR_ITEMS
 local function choose(index)
-	local choice = choices[index]
-	if choice.mode == "code" then
-		if helper.mode ~= "code" then
+	if index == 1 then
+		if not helper.clientKey then
 			renewCode()
 		end
 		showConnect()
-	elseif choice.mode == "nobody" then
-		helper = { mode = "nobody" }
-	elseif not getPick(choice.client.clientKey) then -- a client has one team at most
-		helper = { mode = "client", clientKey = choice.client.clientKey, name = choice.client.name }
+	else
+		helper = {}
 	end
 	picksTimer = PICKS_SECONDS -- tell the clients at once
-end
-
-local function fillSelector()
-	choices = { { mode = "code" }, { mode = "nobody" } }
-	local items = { "Connect a chat...", "Nobody" }
-	local peerIDs = {}
-	for peerID in pairs(clients) do
-		peerIDs[#peerIDs + 1] = peerID
-	end
-	table.sort(peerIDs)
-	for _, peerID in ipairs(peerIDs) do
-		local client = clients[peerID]
-		choices[#choices + 1] = { mode = "client", client = client }
-		items[#items + 1] = client.name .. getUse(client.clientKey)
-	end
-	selector.items = items
 end
 
 ---A row is a drop-down list itself, and takes every click before what stands on it.
@@ -638,7 +575,7 @@ local function updateSelector()
 			ignoreItemCaption = true,
 			showSelection = false,
 			selected = 0,
-			items = {},
+			items = SELECTOR_ITEMS,
 			itemHeight = 30,
 			maxDropDownHeight = 400,
 			objectOverrideFont = WG.Chobby.Configuration:GetFont(1),
@@ -652,20 +589,13 @@ local function updateSelector()
 		})
 		passClicks(row, SELECTOR_NAME)
 	end
-	-- An open list keeps the choices that it shows.
-	if selector and not selector._dropDownWindow then
-		fillSelector()
-		local caption = getSelectorCaption()
+	if selector then
+		local connectedName = helper.clientKey and getConnected()[helper.clientKey]
+		local caption = "AI help: " .. (connectedName or helper.clientKey and "code " .. helper.clientKey or "nobody")
 		if selector.caption ~= caption then
 			selector:SetCaption(caption)
 		end
 	end
-end
-
----@param clientKey string
----@return string
-local function getButtonCaption(clientKey)
-	return getConnected()[clientKey] or (Codes.IsCode(clientKey) and "Code " .. clientKey or "Offline")
 end
 
 ---Shows on the row of each AI over MCP which chat plays it, or the code for one.
@@ -677,7 +607,7 @@ local function updateCodeButtons()
 		local clientKey = getTeamKey(aiName)
 		local row = clientKey and WG.UserHandler.GetSingleplayerUser(aiName)
 		if clientKey and row then
-			local caption = getButtonCaption(clientKey)
+			local caption = getConnected()[clientKey] or "Code " .. clientKey
 			local button = row:GetChildByName(CODE_BUTTON_NAME)
 			if not button then
 				button = WG.Chili.Button:New({
@@ -734,7 +664,7 @@ end
 
 local function updatePicks()
 	if offersMcp(getLobby()) then
-		Picks.GiveCodes(getLobby(), newCode)
+		Picks.GiveCodes(getLobby(), newCode, Codes.IsCode)
 		updateSelector()
 		updateCodeButtons()
 	end
@@ -742,7 +672,6 @@ local function updatePicks()
 		sendSeat(peerID, client)
 	end
 	fillConnectWindow()
-	refreshOpenWindow()
 end
 
 local function greet(peerID, hello)
@@ -772,7 +701,6 @@ local function greet(peerID, hello)
 	clients[peerID] = client
 	send(peerID, { type = "welcome", protocol = PROTOCOL, game_id = "lobby", game = "Beyond All Reason lobby" })
 	sendSeat(peerID, client)
-	refreshOpenWindow()
 end
 
 local function onLine(peerID, line)
@@ -792,10 +720,7 @@ local function onLine(peerID, line)
 end
 
 local function onClose(peerID)
-	if clients[peerID] then
-		clients[peerID] = nil
-		refreshOpenWindow()
-	end
+	clients[peerID] = nil
 end
 
 local function listen()
@@ -820,16 +745,15 @@ function widget:Initialize()
 		widgetHandler:RemoveWidget(widget)
 		return
 	end
-	helper = { mode = "code", clientKey = newCode() }
+	helper = { clientKey = newCode() }
 	-- The lobby calls this each time it opens the window, which it otherwise keeps.
 	local AiListWindow = WG.Chobby.AiListWindow
 	originalSetAllyTeam = AiListWindow.SetAllyTeam
 	function AiListWindow:SetAllyTeam(...)
 		originalSetAllyTeam(self, ...)
 		if offersMcp(self.lobby) then
-			listWindow = self
 			listen()
-			refresh(self)
+			addRow(self)
 		end
 	end
 	WG.LibLobby.localLobby:AddListener("OnBattleAboutToStart", onBattleAboutToStart)

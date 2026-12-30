@@ -72,13 +72,14 @@ class Inbox:
         self.lobby: dict[str, Any] | None = None
         self._told_seat: Seat | None = None
         self._told_pick: dict[str, Any] | None = None
+        self._told_place: tuple[Any, ...] | None = None
         self._update: dict[str, Any] | None = None
         self._known_summary: dict[str, Any] | None = None
         self._filled = asyncio.Event()
 
     def clear(self) -> None:
         """Forget everything, as if the LLM had just come."""
-        self.seat = self.lobby = self._told_seat = self._told_pick = self._update = self._known_summary = None
+        self.seat = self.lobby = self._told_seat = self._told_pick = self._told_place = self._update = self._known_summary = None
         self._filled.clear()
 
     def set_seat(self, seat: Seat | None, reason: str = "", lobby: dict[str, Any] | None = None) -> None:
@@ -133,13 +134,26 @@ class Inbox:
         self._told_pick = self._pick()
         self._note_filled()
         if self.lobby is not None:
-            return {"reason": "seat", "seat": {"status": self.no_seat_reason, "lobby": self.lobby}}
+            told = {"status": self.no_seat_reason, "lobby": self.lobby}
+            place = self._announce("connected in the lobby", self.lobby.get("role"), self.lobby.get("name"))
+            return {"reason": "seat", "seat": place | told}
         if seat is None:
+            self._told_place = None
             return {"reason": "seat", "seat": {"problem": self.no_seat_reason}}
         told = {"team_id": seat.team_id, "team_name": seat.team_name, "map": seat.map}
         if seat.instructions is not None:
             told |= {"role": seat.role, "instructions": seat.instructions}
+            told = self._announce("connected in the match", seat.role, seat.team_name, seat.game_id) | told
         return {"reason": "seat", "seat": told}
+
+    def _announce(self, where: str, role: Any, name: Any, game_id: Any = None) -> dict[str, str]:
+        """What the user should hear when the LLM gets another place, since they cannot see it in the chat."""
+        place = (where, role, name, game_id)
+        if place == self._told_place:
+            return {}
+        self._told_place = place
+        task = f"help the user with their own player, {name}" if role == "helper" else f"play the AI {name}"
+        return {"tell_user": f"Before any other call, write to the user in one sentence that you are {where} and will {task}."}
 
     def _pick(self) -> dict[str, Any] | None:
         # The other players come and go while the player sets up the match, which is no reason to wake the LLM.
