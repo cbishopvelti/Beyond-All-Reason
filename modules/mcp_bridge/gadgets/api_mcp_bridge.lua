@@ -102,6 +102,7 @@ local EVENT_CALLINS = {
 ---@field wasIdle table<UnitID, boolean>
 ---@field lastSpotted table<UnitID, integer> frame at which an enemy last came into sight
 ---@field isGameOverSent boolean
+---@field lastError string? logged already
 
 local views = {} ---@type table<TeamID, McpTeamView>
 local isRecording = false
@@ -157,7 +158,8 @@ local function newView(seat)
 	groups:connect({
 		isIdle = isIdle,
 		record = function(event)
-			updates:record(event, Spring.GetGameFrame())
+			local frame = Spring.GetGameFrame() -- it returns a second value, which `record` must not get
+			updates:record(event, frame)
 		end,
 	})
 	updates = Updates.new({
@@ -356,7 +358,7 @@ end
 
 ---@param view McpTeamView
 ---@param frame integer
-local function follow(view, frame)
+local function recordNews(view, frame)
 	for _, resource in ipairs(RESOURCES) do
 		local current, storage = Spring.GetTeamResources(view.seat.teamID, resource)
 		if current and storage then
@@ -366,7 +368,28 @@ local function follow(view, frame)
 	view.groups:tick()
 	recordNewlyIdle(view)
 	recordBlockedFactories(view, frame)
-	view.updates:tick(frame)
+end
+
+---Runs a step as the view's team. An error in it must not keep updates from this team or from the others.
+---@param view McpTeamView
+---@param step fun(...: any)
+---@return boolean ran
+local function try(view, step, ...)
+	local ran, err = pcall(CallAsTeam, view.access, step, ...)
+	if not ran and view.lastError ~= err then
+		view.lastError = err
+		Spring.Log(gadget:GetInfo().name, LOG.ERROR, "Team " .. view.seat.teamID .. ": " .. tostring(err))
+	end
+	return ran
+end
+
+---@param view McpTeamView
+---@param frame integer
+local function follow(view, frame)
+	try(view, recordNews, view, frame)
+	if not try(view, view.updates.tick, view.updates, frame) then
+		view.updates:clear() -- an event that cannot be sent would stop all later ones
+	end
 end
 
 ---@param view McpTeamView
@@ -424,14 +447,15 @@ function gadget:GameFrame(frame)
 	if frame % GAME_SPEED == 0 then
 		for _, view in pairs(views) do
 			EnemyMemory.Refresh(view.seat.teamID, view.allyTeamID, frame)
-			CallAsTeam(view.access, follow, view, frame)
+			follow(view, frame)
 		end
 	end
 end
 
 function gadget:GameStart()
+	local frame = Spring.GetGameFrame()
 	for _, view in pairs(views) do
-		view.updates:record({ event = "game_start" }, Spring.GetGameFrame())
+		view.updates:record({ event = "game_start" }, frame)
 	end
 end
 
