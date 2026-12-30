@@ -30,6 +30,11 @@ EventName = Literal[
     "standing_order_fired",
     "standing_order_ended",
     "group_empty",
+    "missile_ready",
+    "missile_launched",
+    "missile_result",
+    "enemy_nuke_launched",
+    "enemy_nuke_result",
 ]
 StandingOrder = Literal["retreat", "attack_when_gathered", "defend", "rebuild", "claim_metal"]
 
@@ -119,7 +124,7 @@ class ListUnits(Params):
 
 
 class GetUnit(Params):
-    """One unit in detail: health, its queue of orders, what it can build, and its states."""
+    """One unit in detail: health, its queue of orders, what it can build, its states, and its missiles, if it has any."""
 
     unit_id: int
 
@@ -186,6 +191,7 @@ class Order(Params):
         "build",
         "produce",
         "dgun",
+        "stockpile",
         "stop",
         "wait",
         "self_destruct",
@@ -205,7 +211,7 @@ class Order(Params):
     feature_id: int | None = None
     name: UnitName | None = None
     facing: Facing | None = None
-    count: Annotated[int | None, Field(ge=1, le=100, description="Default 1")] = None
+    count: Annotated[int | None, Field(ge=0, le=100, description="For produce, default 1. For stockpile, required")] = None
     first: Annotated[bool | None, Field(description="For produce: ahead of the rest of the queue")] = None
     state: (
         Literal["hold_fire", "return_fire", "fire_at_will", "hold_position", "maneuver", "roam"] | None
@@ -230,6 +236,8 @@ class GiveOrders(Params):
     - build: `name`, `x`, `z`, optional `facing`. For builders.
     - produce: `name`, optional `count`. For factories; added to the end of the queue. `first: true` puts it right
       behind the unit under construction, for something urgent, and makes it once even if the factory repeats.
+    - stockpile: `count`, how many missiles a silo or an anti-nuke keeps. It builds them by itself, and starts with its
+      limit. 0 builds no more. Each costs metal and energy: get_unit_type has `missile`.
     - stop: nothing. It drops all orders; a factory clears its queue, and finishes the unit under construction.
     - wait: nothing to pause, `enabled: false` to carry on. The queue is kept.
     - self_destruct: nothing. Given again during the countdown, it cancels.
@@ -238,6 +246,10 @@ class GiveOrders(Params):
     - repeat, on_off, cloak: `enabled`
 
     wait and the states, from fire_state to cloak, apply at once and leave the queue alone.
+
+    A missile silo launches with `attack`, as soon as a missile is ready, and once for each order. The result then has
+    `launch`: how many are `ready`, how far the next one is, and `covered_by`, the enemy anti-nukes you know of that
+    can stop a missile aimed there.
 
     To chain orders for a unit, such as several buildings, set `queue: true` on all but the first. Queueing an order the
     unit already has cancels it. Units that have died are left out, and the result lists them in `skipped`; the others
@@ -361,7 +373,7 @@ class SetUpdates(Params):
         Field(
             description="Events that send an update at once; the others wait for the next one. Replaces the list, "
             "which starts as game_start, game_over, under_attack, unit_idle, unit_destroyed, factory_blocked, "
-            "standing_order_ended, group_empty"
+            "standing_order_ended, group_empty and the missile and nuke events"
         ),
     ] = None
 
@@ -398,6 +410,9 @@ class WaitForUpdate(Params):
 
     An under_attack or unit_destroyed event names the `attackers` that you can identify. A factory_blocked event means
     that `blocked_by`, a new unit, cannot leave the factory: move it, or reclaim the building in its way.
+    missile_ready, missile_launched and missile_result are about your own nukes and other missiles. A result is `landed`,
+    with what you saw it destroy, or `intercepted`: an anti-nuke covers that target, so do not just send another.
+    enemy_nuke_launched does not say where the nuke goes.
     """
 
     timeout_seconds: Annotated[

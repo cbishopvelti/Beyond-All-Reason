@@ -12,6 +12,7 @@ function gadget:GetInfo()
 	}
 end
 
+local Missiles = require("modules/mcp_bridge/missiles")
 local OrderMessage = require("modules/mcp_bridge/order_message")
 local Teams = require("modules/mcp_bridge/teams")
 local isStateCommand = require("common/stateCommandIDs")
@@ -39,8 +40,13 @@ if gadgetHandler:IsSyncedCode() then
 				wait, order.params = order.params[1] == 1, {}
 			end
 			local unitIDs = {}
+			local isStockpile = order.commandID == CMD.STOCKPILE
 			for _, unitID in ipairs(order.unitIDs) do
-				if Spring.GetUnitTeam(unitID) == order.teamID and (wait == nil or isWaiting(unitID) ~= wait) then
+				if isStockpile then
+					if Spring.GetUnitTeam(unitID) == order.teamID and order.params[1] then
+						GG.SetStockpileTarget(unitID, order.params[1])
+					end
+				elseif Spring.GetUnitTeam(unitID) == order.teamID and (wait == nil or isWaiting(unitID) ~= wait) then
 					unitIDs[#unitIDs + 1] = unitID
 				end
 			end
@@ -50,11 +56,46 @@ if gadgetHandler:IsSyncedCode() then
 		end
 		return true
 	end
+
+	local isTracked = {} ---@type table<WeaponDefID, boolean>
+	for unitDefID in pairs(UnitDefs) do
+		local missile = Missiles.Get(unitDefID)
+		if missile and missile.launchWith then
+			isTracked[missile.weaponDefID] = true
+		end
+	end
+
+	function gadget:Initialize()
+		for weaponDefID in pairs(isTracked) do
+			gadgetHandler:RegisterProjectile(weaponDefID)
+		end
+	end
+
+	function gadget:ProjectileCreated(projectileID, ownerID, weaponDefID)
+		local ownerDefID = isTracked[weaponDefID] and ownerID and Spring.GetUnitDefID(ownerID)
+		if ownerDefID then
+			local x, z
+			local targetType, target = Spring.GetProjectileTarget(projectileID)
+			if type(target) == "table" then
+				x, z = target[1], target[3]
+			elseif targetType == string.byte("u") then
+				x, _, z = Spring.GetUnitPosition(target)
+			end
+			SendToUnsynced("mcpMissileLaunched", projectileID, ownerID, ownerDefID, Spring.GetUnitTeam(ownerID), x, z)
+		end
+	end
+
+	function gadget:ProjectileDestroyed(projectileID, _, weaponDefID)
+		if isTracked[weaponDefID] then
+			SendToUnsynced("mcpMissileEnded", projectileID, Spring.GetProjectilePosition(projectileID))
+		end
+	end
 	return
 end
 
 local EnemyMemory = require("modules/mcp_bridge/enemy_memory")
 local FactoryExits = require("modules/mcp_bridge/factory_exits")
+local Flights = require("modules/mcp_bridge/missile_flights")
 local Groups = require("modules/mcp_bridge/groups")
 local Orders = require("modules/mcp_bridge/orders")
 local Queries = require("modules/mcp_bridge/queries")
@@ -90,6 +131,7 @@ local EVENT_CALLINS = {
 	"UnitDestroyed",
 	"UnitDamaged",
 	"UnitEnteredLos",
+	"StockpileChanged",
 }
 
 ---@class McpTeamView
@@ -106,6 +148,7 @@ local EVENT_CALLINS = {
 
 local views = {} ---@type table<TeamID, McpTeamView>
 local isRecording = false
+local flights = Flights.new()
 -- LuaUI and its seats come back after a reload, and nobody would tell the clients that their groups are gone.
 local groupsBeforeReload = {} ---@type table<TeamID, McpGroups>
 
@@ -417,7 +460,63 @@ local function recordHitAs(view, name, unitID, attackerID, attackerTeam)
 	CallAsTeam(view.access, recordHit, view, name, unitID, isByEnemy and attackerID or nil)
 end
 
+---@param view McpTeamView
+---@param unitID UnitID
+---@param name string
+---@param fields table what the event has besides the unit
+local function recordMissile(view, event, unitID, name, fields)
+	fields.event, fields.unit_id, fields.name = event, unitID, name
+	view.updates:record(fields, Spring.GetGameFrame(), false)
+end
+
+local function onMissileLaunched(_, projectileID, ownerID, ownerDefID, teamID, targetX, targetZ)
+	local flight = flights:start(projectileID, ownerID, ownerDefID, teamID, targetX, targetZ)
+	local frame = Spring.GetGameFrame()
+	for viewTeamID, view in pairs(views) do
+		if viewTeamID == teamID then
+			recordMissile(view, "missile_launched", ownerID, flight.name, {
+				target_x = flight.targetX,
+				target_z = flight.targetZ,
+				ready = Spring.GetUnitStockpile(ownerID) or 0,
+			})
+		elseif flight.isNuke and isEnemy(view, teamID) then
+			-- the game announces a launch to every enemy, but not from where or to where
+			view.updates:record({ event = "enemy_nuke_launched" }, frame)
+		end
+	end
+end
+
+local function onMissileEnded(_, projectileID, x, y, z)
+	if x then
+		flights:finish(projectileID, x, y, z, (Spring.GetGameFrame()))
+	end
+end
+
+---@param view McpTeamView
+---@param flight McpFlight
+local function recordFlightEnd(view, flight)
+	local ended = flight.ended
+	local result = {
+		result = ended.isIntercepted and "intercepted" or "landed",
+		x = ended.x,
+		z = ended.z,
+		destroyed = Flights.CountKills(flight, view.allyTeamID),
+	}
+	if view.seat.teamID == flight.teamID then
+		recordMissile(view, "missile_result", flight.ownerID, flight.name, result)
+	elseif flight.isNuke and isEnemy(view, flight.teamID) then
+		local isSeen = Spring.IsPosInLos(ended.x, ended.y, ended.z, view.allyTeamID)
+			or Spring.IsPosInAirLos(ended.x, ended.y, ended.z, view.allyTeamID)
+		if isSeen or result.destroyed then
+			result.event = "enemy_nuke_result"
+			view.updates:record(result, (Spring.GetGameFrame()))
+		end
+	end
+end
+
 function gadget:Initialize()
+	gadgetHandler:AddSyncAction("mcpMissileLaunched", onMissileLaunched)
+	gadgetHandler:AddSyncAction("mcpMissileEnded", onMissileEnded)
 	gadgetHandler:RegisterUnitCommand(CMD.ANY)
 	for _, name in ipairs(EVENT_CALLINS) do
 		gadgetHandler:RemoveCallIn(name)
@@ -445,6 +544,11 @@ end
 
 function gadget:GameFrame(frame)
 	if frame % GAME_SPEED == 0 then
+		for _, flight in ipairs(flights:takeEnded(frame)) do
+			for _, view in pairs(views) do
+				recordFlightEnd(view, flight)
+			end
+		end
 		for _, view in pairs(views) do
 			EnemyMemory.Refresh(view.seat.teamID, view.allyTeamID, frame)
 			follow(view, frame)
@@ -490,7 +594,32 @@ function gadget:UnitCommand(unitID, _, unitTeam, commandID, _, _, _, _, _, isFro
 	end
 end
 
-function gadget:UnitDestroyed(unitID, _, unitTeam, attackerID, _, attackerTeam, weaponDefID)
+function gadget:StockpileChanged(unitID, unitDefID, unitTeam, _, oldCount, newCount)
+	local missile = Missiles.Get(unitDefID)
+	if views[unitTeam] and missile and missile.launchWith and newCount > oldCount then
+		recordMissile(views[unitTeam], "missile_ready", unitID, UnitDefs[unitDefID].name, { ready = newCount })
+	end
+end
+
+---@param unitID UnitID
+---@param unitDefID UnitDefID
+---@param unitTeam TeamID
+---@param attackerTeam TeamID
+---@param weaponDefID WeaponDefID
+local function addMissileKill(unitID, unitDefID, unitTeam, attackerTeam, weaponDefID)
+	local x, _, z = Spring.GetUnitPosition(unitID)
+	local seenBy = {}
+	for _, view in pairs(views) do
+		seenBy[view.allyTeamID] = Spring.GetTeamAllyTeamID(unitTeam) == view.allyTeamID
+			or Spring.IsUnitInLos(unitID, view.allyTeamID)
+	end
+	flights:addKill(weaponDefID, attackerTeam, { name = UnitDefs[unitDefID].name, x = x, z = z, seenBy = seenBy })
+end
+
+function gadget:UnitDestroyed(unitID, unitDefID, unitTeam, attackerID, _, attackerTeam, weaponDefID)
+	if attackerTeam and weaponDefID and flights:isOf(weaponDefID, attackerTeam) then
+		addMissileKill(unitID, unitDefID, unitTeam, attackerTeam, weaponDefID)
+	end
 	if views[unitTeam] then
 		local view = views[unitTeam]
 		-- what an enemy destroyed was not removed on purpose, whatever the engine calls it

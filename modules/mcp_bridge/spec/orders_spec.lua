@@ -2,7 +2,7 @@ local SpecEnv = VFS.Include("spec/support/spec_env.lua")
 local BuildFunctions = VFS.Include("common/springUtilities/buildFunctions.lua")
 
 local MY_TEAM, ENEMY_TEAM = 0, 1
-local BUILDER, FACTORY, SOLAR, TANK = 1, 2, 3, 4
+local BUILDER, FACTORY, SOLAR, TANK, SILO = 1, 2, 3, 4, 5
 local MAX_UNITS = 32000
 
 local CMD = {
@@ -18,6 +18,7 @@ local CMD = {
 	MANUALFIRE = 105,
 	LOAD_UNITS = 75,
 	UNLOAD_UNITS = 80,
+	STOCKPILE = 100,
 	STOP = 0,
 	WAIT = 5,
 	SELFD = 65,
@@ -39,6 +40,7 @@ describe("MCP bridge orders", function()
 	local blocked, frame, isBuilding ---@type boolean, integer, boolean
 	local groups ---@type table
 	local directlyOrdered ---@type integer[]
+	local missileState ---@type table
 	local queue ---@type table[] what the simulation holds for every unit
 
 	before_each(function()
@@ -59,6 +61,7 @@ describe("MCP bridge orders", function()
 			[11] = { team = MY_TEAM, def = BUILDER },
 			[12] = { team = MY_TEAM, def = FACTORY },
 			[13] = { team = MY_TEAM, def = TANK },
+			[14] = { team = MY_TEAM, def = SILO },
 			[21] = { team = ENEMY_TEAM, def = TANK },
 		}
 		local env = SpecEnv.new({
@@ -70,7 +73,21 @@ describe("MCP bridge orders", function()
 				[BUILDER] = { buildOptions = { SOLAR } },
 				[FACTORY] = { buildOptions = { TANK }, isFactory = true },
 				[SOLAR] = { name = "armsolar", buildOptions = {}, xsize = 4, zsize = 4 },
-				[TANK] = { buildOptions = {} },
+				[TANK] = { name = "armstump", buildOptions = {}, canManualFire = true },
+				[SILO] = { name = "armsilo", buildOptions = {} },
+			},
+			includes = {
+				["modules/mcp_bridge/missiles.lua"] = {
+					Get = function(unitDefID)
+						return unitDefID == SILO and { launchWith = "attack", isNuke = true, limit = 10 } or nil
+					end,
+					GetState = function()
+						return missileState
+					end,
+					FindCover = function(_, x, z)
+						return x == 700 and z == 800 and { armamd = 1 } or nil
+					end,
+				},
 			},
 			UnitDefNames = { armsolar = { id = SOLAR }, armstump = { id = TANK } },
 			Spring = {
@@ -154,6 +171,39 @@ describe("MCP bridge orders", function()
 			assert.equal(case[2], given[i][2])
 			assert.same(case[3], given[i][3])
 		end
+	end)
+
+	it("says whether a missile is ready for a launch, and which known anti-nukes cover the target", function()
+		missileState = { ready = 0, wanted = 10, progress = 0.4 }
+		local result = give({ unit_ids = { 14 }, command = "attack", x = 700, z = 800 })
+		assert.same({
+			ok = true,
+			units = 1,
+			launch = { ready = 0, next_progress = 0.4, covered_by = { armamd = 1 } },
+		}, result)
+		missileState = { ready = 2, wanted = 10, progress = 0.4 }
+		assert.same({ ready = 2 }, give({ unit_ids = { 14 }, command = "attack", x = 1, z = 2 }).launch)
+		assert.is_nil(give({ unit_ids = { 13 }, command = "attack", x = 700, z = 800 }).launch)
+	end)
+
+	it("sets how many missiles to keep, within what the unit holds", function()
+		assert.is_true(give({ unit_ids = { 14 }, command = "stockpile", count = 0 }).ok)
+		assert.same({ { { 14 }, CMD.STOCKPILE, { 0 }, {} } }, given)
+		assert.equal(
+			"armsilo keeps at most 10 missiles",
+			give({ unit_ids = { 14 }, command = "stockpile", count = 11 }).error
+		)
+		assert.is_false(give({ unit_ids = { 14 }, command = "stockpile" }).ok)
+		assert.equal(
+			"Unit 13 (armstump) keeps no missiles",
+			give({ unit_ids = { 14, 13 }, command = "stockpile", count = 1 }).error
+		)
+		assert.same({}, directlyOrdered)
+	end)
+
+	it("refuses a dgun order to units without such a weapon, which the engine would drop", function()
+		assert.is_true(give({ unit_ids = { 14, 13 }, command = "dgun", x = 1, z = 2 }).ok)
+		assert.is_truthy(give({ unit_ids = { 14 }, command = "dgun", x = 1, z = 2 }).error:find("attack", 1, true))
 	end)
 
 	it("skips units that have died and says which", function()

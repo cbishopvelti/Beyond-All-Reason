@@ -2,6 +2,7 @@
 -- Runs in the gadget's unsynced half, as the team that gives the orders.
 
 local BuildSites = require("modules/mcp_bridge/build_sites")
+local Missiles = require("modules/mcp_bridge/missiles")
 local OrderMessage = require("modules/mcp_bridge/order_message")
 
 local MAX_ORDERS = 100
@@ -104,6 +105,44 @@ local function readEnemyTarget(order)
 	return params, err
 end
 
+---@param order table
+---@param unitIDs UnitID[]
+---@return number[]? params
+---@return string? err
+local function readManualTarget(order, unitIDs)
+	for _, unitID in ipairs(unitIDs) do
+		local unitDef = UnitDefs[Spring.GetUnitDefID(unitID)]
+		if unitDef.canManualFire then
+			if order.target_id ~= nil then
+				return readEnemyTarget(order)
+			end
+			return readPosition(order)
+		end
+	end
+	return nil, "None of these units has a weapon for dgun. A missile silo launches with attack"
+end
+
+---@param order table
+---@param unitIDs UnitID[]
+---@return number[]? params
+---@return string? err
+local function readStockpile(order, unitIDs)
+	local count = order.count
+	if not isInteger(count) or count < 0 then
+		return nil, "count must be a whole number from 0, how many missiles to keep"
+	end
+	for _, unitID in ipairs(unitIDs) do
+		local unitDefID = Spring.GetUnitDefID(unitID)
+		local missile = Missiles.Get(unitDefID)
+		if not missile then
+			return nil, string.format("Unit %d (%s) keeps no missiles", unitID, UnitDefs[unitDefID].name)
+		elseif count > missile.limit then
+			return nil, string.format("%s keeps at most %d missiles", UnitDefs[unitDefID].name, missile.limit)
+		end
+	end
+	return { count }
+end
+
 local function readFlag(order)
 	if type(order.enabled) ~= "boolean" then
 		return nil, "enabled must be true or false"
@@ -155,7 +194,7 @@ end
 
 ---@class McpCommand
 ---@field id CMD
----@field read fun(order: table): number[]?, string?
+---@field read fun(order: table, unitIDs: UnitID[]): number[]?, string?
 ---@field isState boolean? applies at once and leaves the queue alone
 
 ---@type table<string, McpCommand>
@@ -164,7 +203,8 @@ local COMMANDS = {
 	fight = { id = CMD.FIGHT, read = readPosition },
 	patrol = { id = CMD.PATROL, read = readPosition },
 	attack = { id = CMD.ATTACK, read = firstGiven({ target_id = readEnemyTarget }, readPosition) },
-	dgun = { id = CMD.MANUALFIRE, read = firstGiven({ target_id = readEnemyTarget }, readPosition) },
+	dgun = { id = CMD.MANUALFIRE, read = readManualTarget },
+	stockpile = { id = CMD.STOCKPILE, read = readStockpile, isState = true },
 	guard = { id = CMD.GUARD, read = readTarget },
 	load = { id = CMD.LOAD_UNITS, read = readTarget },
 	unload = {
@@ -366,8 +406,40 @@ local function giveStop(teamID, unitIDs)
 	return #unitIDs
 end
 
+---What the client should know when it launches a missile, because the engine only holds the order until one is ready.
+---@param teamID TeamID
+---@param order table
+---@param unitIDs UnitID[]
+---@param params number[]
+---@return table? launch nil when none of the units launches a missile with this order
+local function describeLaunch(teamID, order, unitIDs, params)
+	local ready, progress, isNuke = nil, nil, false
+	for _, unitID in ipairs(unitIDs) do
+		local missile = Missiles.Get(Spring.GetUnitDefID(unitID))
+		if missile and missile.launchWith == order.command then
+			local state = Missiles.GetState(unitID) or { ready = 0 }
+			ready = (ready or 0) + state.ready
+			progress = math.max(progress or 0, state.progress or 0)
+			isNuke = isNuke or missile.isNuke
+		end
+	end
+	if not ready then
+		return nil
+	end
+	local x, z = params[1], params[3]
+	if not z then
+		x, _, z = Spring.GetUnitPosition(params[1])
+	end
+	return {
+		ready = ready,
+		next_progress = ready == 0 and progress or nil,
+		covered_by = isNuke and x and Missiles.FindCover(teamID, x, z) or nil,
+	}
+end
+
 ---@return integer? unitCount
 ---@return string? err
+---@return table? launch
 local function giveToUnits(teamID, order, unitIDs)
 	if order.command == "stop" then
 		return giveStop(teamID, unitIDs)
@@ -381,7 +453,7 @@ local function giveToUnits(teamID, order, unitIDs)
 	if not command then
 		return nil, "Unknown command: " .. tostring(order.command)
 	end
-	local params, paramsErr = command.read(order)
+	local params, paramsErr = command.read(order, unitIDs)
 	if not params then
 		return nil, paramsErr
 	end
@@ -390,7 +462,7 @@ local function giveToUnits(teamID, order, unitIDs)
 		BuildSites.Forget(unitIDs)
 	end
 	send(teamID, unitIDs, command.id, params, options)
-	return #unitIDs
+	return #unitIDs, nil, describeLaunch(teamID, order, unitIDs, params)
 end
 
 ---@param teamID TeamID
@@ -416,7 +488,7 @@ local function giveOrder(teamID, order, groups)
 			return { ok = false, error = skipped }
 		end
 	end
-	local unitCount, err = giveToUnits(teamID, order, unitIDs)
+	local unitCount, err, launch = giveToUnits(teamID, order, unitIDs)
 	if unitCount and not (COMMANDS[order.command] or {}).isState then
 		groups:onDirectOrder(unitIDs)
 	end
@@ -424,6 +496,7 @@ local function giveOrder(teamID, order, groups)
 		ok = unitCount ~= nil,
 		units = unitCount,
 		error = err,
+		launch = launch,
 		skipped = skipped and skipped[1] and skipped or nil,
 		retreating = retreating and retreating > 0 and retreating or nil,
 	}
