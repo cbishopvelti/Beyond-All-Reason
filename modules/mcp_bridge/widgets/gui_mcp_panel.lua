@@ -3,7 +3,7 @@ local widget = widget ---@type Widget
 function widget:GetInfo()
 	return {
 		name = "MCP Panel",
-		desc = "Shows which AI connected over MCP plays which team, and lets you change it. Hidden while MCP Bridge is off",
+		desc = "Shows which AI connected over MCP plays which team, and lets you change it. Hidden while MCP Listener is off",
 		author = "Chris",
 		date = "December 2026",
 		license = "GNU GPL, v2 or later",
@@ -12,6 +12,7 @@ function widget:GetInfo()
 	}
 end
 
+local ClientSetup = require("modules/mcp_bridge/client_setup")
 local FittedText = require("luaui/Include/keybind_text")
 
 ---@class McpPanelTeam
@@ -35,6 +36,11 @@ local FittedText = require("luaui/Include/keybind_text")
 ---@field team McpPanelTeam
 ---@field area McpPanelRect
 ---@field selector McpPanelRect
+
+---@class McpPanelButton
+---@field text string
+---@field area McpPanelRect
+---@field act fun()
 
 ---@class McpPanelOption
 ---@field client McpPanelClient? nil frees the team
@@ -62,6 +68,8 @@ local rowHeight, panelWidth, padding, fontSize = 0, 0, 0, 0
 -- The top right corner, as fractions of the view, so that the panel grows down and to the left.
 local cornerX, cornerY = 0.995, 0.72
 local collapsed = false
+local isOpenForNobody = false -- the panel stays small in a match without AIs, until the player opens it
+local isSmall = false
 local grabX, grabY ---@type number?, number? from the mouse to the corner while dragging
 
 local bridge ---@type table? the WG.mcpBridge that the fields below were read from
@@ -75,6 +83,10 @@ local headerArea ---@type McpPanelRect
 local toggleArea ---@type McpPanelRect
 local rows = {} ---@type McpPanelRow[]
 local notes = {} ---@type string[] lines below the teams
+local buttons = {} ---@type McpPanelButton[] below the notes
+local help = {} ---@type string[] lines below the buttons
+local isSetupOpen = false
+local copied ---@type string? the I18N key of what to do with the settings that were copied last
 local openTeamID ---@type integer? the team whose menu is open
 local menuArea ---@type McpPanelRect?
 local options = {} ---@type McpPanelOption[]
@@ -102,6 +114,52 @@ local function getClient(clientID)
 	end
 end
 
+---@param text string[] each with a color code first
+---@return string[] lines that fit the panel
+local function wrap(text)
+	local lines = {} ---@type string[]
+	for _, note in ipairs(text) do
+		local color, words = note:sub(1, 4), note:sub(5)
+		for _, line in ipairs(FittedText.wrap(font, words, panelWidth - 4 * padding, fontSize)) do
+			lines[#lines + 1] = color .. FittedText.fit(font, line, panelWidth - 4 * padding, fontSize)
+		end
+	end
+	return lines
+end
+
+---@return { text: string, act: fun() }[] buttons
+---@return string[] help
+local function getSetup()
+	local list = {
+		{
+			text = (isSetupOpen and "- " or "+ ") .. BAR.I18N("ui.mcpPanel.connect"),
+			act = function()
+				isSetupOpen = not isSetupOpen
+				copied = nil
+			end,
+		},
+	}
+	if not isSetupOpen then
+		return list, {}
+	end
+	local setup = ClientSetup.Get(Game.gameName .. " " .. Game.gameVersion, status.port)
+	if not setup then
+		return list, wrap({ WARNING_TEXT .. BAR.I18N("ui.mcpPanel.noServer") })
+	end
+	local function addCopy(label, text, hint)
+		list[#list + 1] = {
+			text = BAR.I18N(label),
+			act = function()
+				Spring.SetClipboard(text)
+				copied = hint
+			end,
+		}
+	end
+	addCopy("ui.mcpPanel.copyDesktop", setup.desktop, "ui.mcpPanel.desktopCopied")
+	addCopy("ui.mcpPanel.copyCode", setup.code, "ui.mcpPanel.codeCopied")
+	return list, wrap({ DIM_TEXT .. BAR.I18N(copied or "ui.mcpPanel.connectHelp", { port = status.port }) })
+end
+
 ---@return string[]
 local function getNotes()
 	local text = {}
@@ -122,15 +180,7 @@ local function getNotes()
 	if #waiting > 0 then
 		text[#text + 1] = DIM_TEXT .. BAR.I18N("ui.mcpPanel.waiting", { names = table.concat(waiting, ", ") })
 	end
-
-	local lines = {} ---@type string[]
-	for _, note in ipairs(text) do
-		local color, words = note:sub(1, 4), note:sub(5)
-		for _, line in ipairs(FittedText.wrap(font, words, panelWidth - 4 * padding, fontSize)) do
-			lines[#lines + 1] = color .. FittedText.fit(font, line, panelWidth - 4 * padding, fontSize)
-		end
-	end
-	return lines
+	return wrap(text)
 end
 
 ---@param row McpPanelRow
@@ -157,10 +207,30 @@ local function layOutMenu(row)
 	end
 end
 
+---Whether the match is one like any other, which the panel should not take room in.
+---@return boolean
+local function hasNobody()
+	for _, team in ipairs(teams) do
+		if not team.isOwn then
+			return false
+		end
+	end
+	return #teams > 0 and #clients == 0 and not status.problem
+end
+
 local function layOut()
-	notes = collapsed and {} or getNotes()
-	local shownTeams = collapsed and {} or teams
-	local height = (1 + #shownTeams + #notes) * rowHeight + 2 * padding
+	if hasNobody() then
+		isSmall = not isOpenForNobody
+	else
+		isSmall = collapsed
+	end
+	notes = isSmall and {} or getNotes()
+	local shownTeams = isSmall and {} or teams
+	buttons, help = {}, {}
+	if not isSmall then
+		buttons, help = getSetup()
+	end
+	local height = (1 + #shownTeams + #notes + #buttons + #help) * rowHeight + 2 * padding
 	local right = mathFloor(mathMin(viewWidth, mathMax(panelWidth, cornerX * viewWidth)))
 	local top = mathFloor(mathMin(viewHeight, mathMax(height, cornerY * viewHeight)))
 	local left = right - panelWidth
@@ -194,12 +264,35 @@ local function layOut()
 	if not menuArea then
 		openTeamID = nil
 	end
+	for i, button in ipairs(buttons) do
+		local buttonTop = headerArea.bottom - (#shownTeams + #notes + i - 1) * rowHeight
+		button.area = {
+			left = left + 2 * padding,
+			bottom = buttonTop - rowHeight + padding,
+			right = right - padding * 2,
+			top = buttonTop - padding,
+		}
+	end
 end
 
 ---@param area McpPanelRect
 local function printLine(text, left, right, area)
 	local fitted = FittedText.fit(font, text, right - left, fontSize)
 	font:Print(fitted, left, FittedText.baseline(font, area.bottom, area.top, fontSize), fontSize, "o")
+end
+
+---@param lines string[]
+---@param top number
+local function printLines(lines, top)
+	for i, text in ipairs(lines) do
+		local line = {
+			left = panelArea.left + 2 * padding,
+			bottom = top - i * rowHeight,
+			right = panelArea.right - padding,
+			top = top - (i - 1) * rowHeight,
+		}
+		printLine(text, line.left, line.right, line)
+	end
 end
 
 ---@param area McpPanelRect
@@ -232,6 +325,9 @@ local function drawPanel()
 		drawTeamColor(row.team.teamID, row.area.left + padding, row.area)
 		draw.Selector(row.selector.left, row.selector.bottom, row.selector.right, row.selector.top)
 	end
+	for _, button in ipairs(buttons) do
+		drawRect(button.area, padding, { 0.2, 0.2, 0.2, 0.6 }, { 0.35, 0.35, 0.35, 0.6 })
+	end
 
 	font:Begin()
 	font:SetTextColor(1, 1, 1, 1)
@@ -239,7 +335,7 @@ local function drawPanel()
 	local left = panelArea.left + 2 * padding
 	printLine(BAR.I18N("ui.mcpPanel.title"), left, toggleArea.left, toggleArea)
 	font:Print(
-		collapsed and "+" or "-",
+		isSmall and "+" or "-",
 		(toggleArea.left + toggleArea.right) / 2,
 		FittedText.baseline(font, toggleArea.bottom, toggleArea.top, fontSize),
 		fontSize,
@@ -256,11 +352,11 @@ local function drawPanel()
 		local player = client and cleanName(client.name) or DIM_TEXT .. BAR.I18N("ui.mcpPanel.nobody")
 		printLine(player, selector.left + 2 * padding, selector.right - rowHeight * ARROW_ROOM, row.area)
 	end
-	for i, note in ipairs(notes) do
-		local bottom = panelArea.bottom + padding + (#notes - i) * rowHeight
-		local line = { left = left, bottom = bottom, right = panelArea.right, top = bottom + rowHeight }
-		printLine(note, left, panelArea.right - padding, line)
+	printLines(notes, headerArea.bottom - #rows * rowHeight)
+	for _, button in ipairs(buttons) do
+		printLine(button.text, button.area.left + padding, button.area.right - padding, button.area)
 	end
+	printLines(help, headerArea.bottom - (#rows + #notes + #buttons) * rowHeight)
 	font:End()
 end
 
@@ -360,9 +456,19 @@ local function getTarget(x, y)
 		return
 	end
 	if isOver(toggleArea, x, y) then
-		return toggleArea, function()
-			collapsed = not collapsed
-			openTeamID = nil
+		return toggleArea,
+			function()
+				if hasNobody() then
+					isOpenForNobody = isSmall
+				else
+					collapsed = not isSmall
+				end
+				openTeamID = nil
+			end
+	end
+	for _, button in ipairs(buttons) do
+		if isOver(button.area, x, y) then
+			return button.area, button.act
 		end
 	end
 	for _, row in ipairs(rows) do

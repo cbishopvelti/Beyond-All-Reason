@@ -13,7 +13,7 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 - A client can play an open team, or the local player's own. A team is open when its AI in the lobby is `Inactive AI`
   (`NullAI`) or `MCPAI`. Without the add-on below, the lobby
   lists `MCPAI` only while its "Simplified AI list" setting is off.
-- The bridge is off by default. It does nothing in replays, or when another human player is in the game. Spectators are
+- The bridge runs in every match, unless the player turns the "MCP Listener" widget off. It does nothing in replays, or when another human player is in the game. Spectators are
   fine, so the local player can watch AIs play each other.
 - Only a widget shipped with the game gets `socket`; a copy in the user's `LuaUI/Widgets` does not.
 
@@ -23,6 +23,7 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 | `widgets/gui_mcp_panel.lua` | The panel that shows and changes who plays which team |
 | `lobby/gui_mcp_ai_list.lua` | An add-on for the lobby, which `bar-mcp --install-lobby` copies there |
 | `listener.lua` | The TCP listener, for the widget and the lobby add-on |
+| `client_setup.lua` | The settings for MCP clients that the panel and the lobby add-on show |
 | `client_names.lua` | Names for clients, for both too |
 | `seats.lua` | Which client plays which team |
 | `teams.lua` | Which teams may be played, their names and factions |

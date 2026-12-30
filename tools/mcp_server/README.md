@@ -25,7 +25,18 @@ For a client with a JSON configuration:
 }
 ```
 
-Then start a match in one of two ways, and turn on the MCP Bridge widget in the widget list (F11):
+The game shows both with your own path filled in, ready to copy: open "Connect an AI" in its "AI players" panel, or in the
+lobby's Choose AI window with the [lobby add-on](#lobby-add-on).
+
+### Claude Desktop
+
+In Claude's Settings, open the Developer tab and press Edit Config. Put the JSON above into the file, and quit and reopen
+Claude Desktop. It starts the server itself. A web address does not work there, because Claude Desktop reaches those
+from Anthropic's servers, not from your computer. If it cannot find `uv`, give the full path to it as the `command`.
+
+### A match
+
+The game listens in every match without other players. Start one in one of two ways:
 
 - **An LLM plays a team of its own.** In the lobby, press Add AI on that team and pick the LLM's session by name, which
   needs the [lobby add-on](#lobby-add-on). Without the add-on, pick `Inactive AI`. You play another team, or spectate.
@@ -43,7 +54,7 @@ uv run --directory /path/to/BAR.sdd/tools/mcp_server bar-mcp --install-lobby
 ```
 
 This finds the BAR data folder, the one that holds `games` and `LuaMenu`, when the repository is its `games/BAR.sdd`. Else
-give the folder at the end of the command. It copies three files into `LuaMenu`, and turns on `loadLocalWidgets` in
+give the folder at the end of the command. It copies four files into `LuaMenu`, and turns on `loadLocalWidgets` in
 `LuaMenu/Config/IGL_data.lua`, which lets the lobby load every widget in `LuaMenu/Widgets`. Run it again after updating
 the repository. To remove the add-on, delete `LuaMenu/Widgets/gui_mcp_ai_list.lua` and `LuaMenu/mcp_bridge`.
 

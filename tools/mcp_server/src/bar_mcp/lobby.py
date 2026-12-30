@@ -11,6 +11,7 @@ BRIDGE = Path(__file__).resolve().parents[4] / "modules" / "mcp_bridge"
 FILES = {
     "lobby/gui_mcp_ai_list.lua": "Widgets/gui_mcp_ai_list.lua",
     "client_names.lua": "mcp_bridge/client_names.lua",
+    "client_setup.lua": "mcp_bridge/client_setup.lua",
     "listener.lua": "mcp_bridge/listener.lua",
 }
 CONFIG = "Config/IGL_data.lua"

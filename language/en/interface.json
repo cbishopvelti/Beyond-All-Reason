@@ -1491,7 +1491,14 @@
 			"waiting": "Without a team: %{names}",
 			"noClients": "No AI is connected. Waiting for one on port %{port}.",
 			"noTeams": "No team is open to AIs. To open one, pick an AI over MCP or Inactive AI for it in the lobby.",
-			"problem": "AIs cannot connect: %{problem}"
+			"problem": "AIs cannot connect: %{problem}",
+			"connect": "Connect an AI",
+			"copyDesktop": "Copy settings for Claude Desktop",
+			"copyCode": "Copy command for Claude Code",
+			"connectHelp": "Claude starts the MCP server itself, and the server finds the game on port %{port}. It needs uv, from docs.astral.sh/uv.",
+			"desktopCopied": "Copied. In Claude Desktop, open Settings > Developer > Edit Config, paste it into the file and save. If the file has text already, merge the two. Then quit Claude Desktop and open it again.",
+			"codeCopied": "Copied. Run it in a terminal, then start a new Claude Code session.",
+			"noServer": "This copy of the game has no MCP server. Play from the source code, as BAR.sdd."
 		},
 		"mapDrawBlocker": {
 			"block": "Ignoring map drawing from %{player}",

@@ -46,6 +46,8 @@ describe("MCP Panel widget", function()
 	local lists ---@type table<integer, boolean>
 	local teams ---@type table[]
 	local clients ---@type table[]
+	local clipboard ---@type string?
+	local archive ---@type string where the game is
 
 	local function start(config)
 		widget, printed, lists = {}, {}, {}
@@ -81,6 +83,7 @@ describe("MCP Panel widget", function()
 			widget = widget,
 			WG = WG,
 			GL = {},
+			Game = { gameName = "BAR", gameVersion = "$VERSION" },
 			gl = {
 				CreateList = function(draw)
 					printed = {}
@@ -117,8 +120,14 @@ describe("MCP Panel widget", function()
 					return false
 				end,
 				PlaySoundFile = noop,
+				SetClipboard = function(text)
+					clipboard = text
+				end,
 			},
 		})
+		env.VFS.GetArchivePath = function()
+			return archive
+		end
 		SpecEnv.include(env, "modules/mcp_bridge/widgets/gui_mcp_panel.lua")
 		if config then
 			widget:SetConfigData(config)
@@ -174,6 +183,7 @@ describe("MCP Panel widget", function()
 	end
 
 	before_each(function()
+		clipboard, archive = nil, "/bar/games/BAR.sdd"
 		teams = {
 			{ teamID = 0, name = "Chris", isOwn = true },
 			{ teamID = 1, name = "Red", isOwn = false, clientID = 1 },
@@ -291,6 +301,48 @@ describe("MCP Panel widget", function()
 		widget:Update()
 		assert.is_true(shows("problem port taken"))
 		assert.is_false(shows("noClients 51235"))
+	end)
+
+	it("gives the settings for Claude, and then says where they go", function()
+		start()
+		WG.mcpBridge = newBridge(teams, clients)
+		widget:Update()
+		assert.is_false(shows("copyDesktop"))
+		clickAt(find("+ connect"))
+		assert.is_true(shows("connectHelp 51235"))
+		clickAt(find("copyDesktop"))
+		assert.is_truthy(clipboard:find('"/bar/games/BAR.sdd/tools/mcp_server"', 1, true))
+		assert.is_true(shows("desktopCopied 51235"))
+		clickAt(find("copyCode"))
+		assert.is_truthy(clipboard:find("^claude mcp add"))
+		clickAt(find("- connect"))
+		assert.is_false(shows("copyDesktop"))
+	end)
+
+	it("says so when the game came without the server", function()
+		archive = "/bar/packages/0a1b.sdp"
+		start()
+		WG.mcpBridge = newBridge(teams, clients)
+		widget:Update()
+		clickAt(find("+ connect"))
+		assert.is_true(shows("noServer"))
+		assert.is_false(shows("copyDesktop"))
+	end)
+
+	it("stays small in a match without AIs until the player opens it", function()
+		teams, clients = { { teamID = 0, name = "Chris", isOwn = true } }, {}
+		start()
+		WG.mcpBridge = newBridge(teams, clients)
+		widget:Update()
+		assert.is_false(shows("noClients 51235"))
+		clickAt(find("+"))
+		assert.is_true(shows("noClients 51235"))
+		clickAt(find("-"))
+		assert.is_false(shows("noClients 51235"))
+		clients[1] = { clientID = 1, name = "alpha" }
+		WG.mcpBridge.Assign(0, 1)
+		widget:Update()
+		assert.is_true(shows("alpha"))
 	end)
 
 	it("shows names without the color codes and line breaks in them", function()

@@ -1,0 +1,49 @@
+-- The settings that make an MCP client start the server in tools/mcp_server, ready to paste.
+
+local SERVER_NAME = "beyond-all-reason"
+local DEFAULT_PORT = 51235
+
+local ClientSetup = {}
+
+---@class McpClientSetup
+---@field desktop string for the configuration file of Claude Desktop, and of other clients that take JSON
+---@field code string a command for Claude Code
+
+---@param gameName string the archive's name, with its version
+---@param port integer
+---@return McpClientSetup? setup nil for a packaged game, which has no server
+function ClientSetup.Get(gameName, port)
+	local archive = VFS.GetArchivePath(gameName)
+	if not archive or not archive:lower():find("%.sdd[/\\]?$") then
+		return nil
+	end
+	-- Windows takes forward slashes too, and they need no escapes.
+	local server = archive:gsub("\\", "/"):gsub("/$", "") .. "/tools/mcp_server"
+	local hasOwnPort = port ~= DEFAULT_PORT
+	local env = hasOwnPort and string.format(',\n      "env": { "BAR_MCP_PORT": "%d" }', port) or ""
+	return {
+		desktop = string.format(
+			[[
+{
+  "mcpServers": {
+    "%s": {
+      "command": "uv",
+      "args": ["run", "--directory", "%s", "bar-mcp"]%s
+    }
+  }
+}
+]],
+			SERVER_NAME,
+			server,
+			env
+		),
+		code = string.format(
+			'claude mcp add %s%s -- uv run --directory "%s" bar-mcp',
+			SERVER_NAME,
+			hasOwnPort and string.format(" --env BAR_MCP_PORT=%d", port) or "",
+			server
+		),
+	}
+end
+
+return ClientSetup

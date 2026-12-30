@@ -3,7 +3,7 @@ local SpecEnv = VFS.Include("spec/support/spec_env.lua")
 local OWN_TEAM, RED, BLUE, OTHER_AI = 0, 1, 2, 3
 local GAME_ID = "engine id"
 
-describe("MCP Bridge widget", function()
+describe("MCP Listener widget", function()
 	local widget ---@type table<string, any>
 	local bridge ---@type table what the panel reads
 	local globals ---@type table<string, function> what the gadget calls
