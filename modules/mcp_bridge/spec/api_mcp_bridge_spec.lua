@@ -23,12 +23,17 @@ describe("MCP Bridge widget", function()
 			},
 			Game = { gameSpeed = 30, gameName = "BAR", mapName = "Map" },
 			UnitDefs = {
-				[BUILDER] = { name = "armck", isBuilder = true, buildOptions = { TANK } },
-				[TANK] = { name = "armstump", buildOptions = {} },
+				[BUILDER] = { name = "armck" },
+				[TANK] = { name = "armstump" },
 			},
 			includes = {
 				["modules/mcp_bridge/queries.lua"] = queries,
 				["modules/mcp_bridge/orders.lua"] = {},
+				["modules/mcp_bridge/unit_kinds.lua"] = {
+					NeedsOrders = function(unitDefID)
+						return unitDefID == BUILDER
+					end,
+				},
 				["modules/unit_idle_states.lua"] = {
 					IsIdle = function(unitID)
 						return idle[unitID] == true

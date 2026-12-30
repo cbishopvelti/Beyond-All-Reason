@@ -16,6 +16,7 @@ MCP client  <-- stdio -->  tools/mcp_server  <-- TCP, 127.0.0.1 -->  mcp_bridge 
 | `widgets/api_mcp_bridge.lua` | Socket, dispatch of requests, engine callins |
 | `queries.lua` | Read-only methods |
 | `orders.lua` | Methods that act |
+| `unit_kinds.lua` | Sorts unit types into kinds, and tells which need orders |
 | `updates.lua` | When an update is sent, and the events it carries |
 | `connection.lua` | The TCP client |
 
@@ -85,12 +86,16 @@ Positions are `x` and `z` in elmos, from the north-west corner. `name` is a unit
 `title` its display name. An omitted optional value is absent, never `null`. Lists that hit `limit` set `truncated`.
 Non-integers are rounded to at most 2 decimals.
 
+A unit has one `kind`: `factory`; `economy`, a building that makes energy or metal; `builder`, commanders and
+construction turrets included; `combat`, anything else that is armed or moves; or `building`, the rest. Construction
+turrets find their own work, so they are never reported idle.
+
 ### Queries
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `get_summary` | | `frame`, `time`, `paused`, `speed`, `started`, `over`, `team_id`, `faction`, `metal` and `energy` (each `current`, `storage`, `income`, `expense`, `pull`), `own_units` (`{name: count}`), `under_construction` (count), `idle_builders` and `idle_factories` (unit ID lists), `visible_enemies` (`{name: count}`), `wind` |
-| `get_map` | | `name`, `width`, `height`, `min_ground`, `max_ground`, `water` (boolean), `wind_min`, `wind_max`, `tidal`, `start_position` (`x`, `z`), `metal_spots` and `geo_spots` (each a list of `x`, `z`, `occupied_by`: `own`, `ally`, `enemy` or absent) |
+| `get_summary` | | `frame`, `time`, `paused`, `speed`, `started`, `over`, `team_id`, `faction`, `metal` and `energy` (each `current`, `storage`, `income`, `expense`, `pull`), `own_units` (`{name: count}`), `under_construction` (count), `idle_builders` and `idle_factories` (unit ID lists), `visible_enemies` (`{name: count}`, with radar contacts under `unknown`), `wind` |
+| `get_map` | | `name`, `width`, `height`, `min_ground`, `max_ground`, `water` (boolean), `wind_min`, `wind_max`, `tidal`, `start_position` (`x`, `z`), `metal_map` (true where metal is everywhere, and `metal_spots` is empty), `metal_spots` and `geo_spots` (each a list of `x`, `z`, `occupied_by`: `own`, `ally`, `enemy` or absent) |
 | `list_teams` | | `teams`: `team_id`, `ally_team_id`, `relation` (`self`, `ally`, `enemy`), `faction`, `is_ai`, `dead`, `name` |
 | `list_units` | `scope` (`own`, `ally`, `enemy`; default `own`), `kind` (`builder`, `factory`, `combat`, `building`, `economy`), `name`, `x`, `z`, `radius`, `limit` (default 100, max 500) | `units`: `unit_id`, `name`, `team_id`, `x`, `z`, `health` (0 to 1), `build_progress` when unfinished, `order` (current command, own units only); `total`, `truncated`. An enemy known only from radar has `radar: true` and no `name` |
 | `get_unit` | `unit_id` | A `list_units` row plus `title`, `max_health`, `orders` (`command`, target or position), `build_options` (names), `fire_state`, `move_state`, `repeat`, as far as the player may see |

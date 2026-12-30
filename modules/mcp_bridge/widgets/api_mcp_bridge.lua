@@ -16,6 +16,7 @@ local Connection = require("modules/mcp_bridge/connection")
 local Orders = require("modules/mcp_bridge/orders")
 local Queries = require("modules/mcp_bridge/queries")
 local UnitIdleStates = require("modules/unit_idle_states")
+local UnitKinds = require("modules/mcp_bridge/unit_kinds")
 local Updates = require("modules/mcp_bridge/updates")
 
 local PROTOCOL = 1
@@ -33,7 +34,7 @@ local wasIdle = {} ---@type table<UnitID, boolean>
 local unitNames = {} ---@type table<UnitDefID, string>
 for unitDefID, unitDef in pairs(UnitDefs) do
 	unitNames[unitDefID] = unitDef.name
-	if unitDef.isFactory or (unitDef.isBuilder and unitDef.buildOptions[1]) then
+	if UnitKinds.NeedsOrders(unitDefID) then
 		workerDefIDs[#workerDefIDs + 1] = unitDefID
 	end
 end
