@@ -99,6 +99,7 @@ local Flights = require("modules/mcp_bridge/missile_flights")
 local Groups = require("modules/mcp_bridge/groups")
 local Orders = require("modules/mcp_bridge/orders")
 local Queries = require("modules/mcp_bridge/queries")
+local Scripts = require("modules/mcp_bridge/scripts/runner")
 local UnitIdleStates = require("modules/unit_idle_states")
 local UnitKinds = require("modules/mcp_bridge/unit_kinds")
 local Updates = require("modules/mcp_bridge/updates")
@@ -141,6 +142,7 @@ local EVENT_CALLINS = {
 ---@field updates McpUpdates
 ---@field factoryExits McpFactoryExits
 ---@field groups McpGroups
+---@field scripts McpScripts
 ---@field wasIdle table<UnitID, boolean>
 ---@field lastSpotted table<UnitID, integer> frame at which an enemy last came into sight
 ---@field isGameOverSent boolean
@@ -198,13 +200,12 @@ local function newView(seat)
 	local teamID = seat.teamID
 	local updates ---@type McpUpdates
 	local groups = groupsBeforeReload[teamID] or Groups.new(teamID)
-	groups:connect({
-		isIdle = isIdle,
-		record = function(event)
-			local frame = Spring.GetGameFrame() -- it returns a second value, which `record` must not get
-			updates:record(event, frame)
-		end,
-	})
+	local function record(event)
+		local frame = Spring.GetGameFrame() -- it returns a second value, which `record` must not get
+		updates:record(event, frame)
+	end
+	groups:connect({ isIdle = isIdle, record = record })
+	local scripts = Scripts.new(teamID, groups, record)
 	updates = Updates.new({
 		getSummary = function()
 			return getSummary(teamID, groups)
@@ -226,6 +227,7 @@ local function newView(seat)
 		updates = updates,
 		factoryExits = FactoryExits.new(),
 		groups = groups,
+		scripts = scripts,
 		wasIdle = {},
 		lastSpotted = {},
 		isGameOverSent = false,
@@ -282,6 +284,18 @@ function methods.list_groups(teamID, params)
 	return views[teamID].groups:list(params)
 end
 
+function methods.run_script(teamID, params)
+	return views[teamID].scripts:run(params)
+end
+
+function methods.stop_script(teamID, params)
+	return views[teamID].scripts:stop(params)
+end
+
+function methods.list_scripts(teamID)
+	return views[teamID].scripts:list()
+end
+
 function methods.set_updates(teamID, params)
 	return views[teamID].updates:configure(params)
 end
@@ -325,14 +339,20 @@ local function recordUnit(view, name, unitID, attacker)
 	local unitDefID = Spring.GetUnitDefID(unitID)
 	local x, _, z = Spring.GetUnitPosition(unitID)
 	if unitDefID and x then
-		view.updates:record({
+		local event = {
 			event = name,
 			unit_id = unitID,
 			name = UnitDefs[unitDefID].name,
 			x = math.floor(x),
 			z = math.floor(z),
 			attacker = attacker,
-		}, Spring.GetGameFrame(), name == "under_attack" and MINOR_KINDS[UnitKinds.GetKind(unitDefID)])
+		}
+		view.scripts:onEvent(event)
+		view.updates:record(
+			event,
+			Spring.GetGameFrame(),
+			name == "under_attack" and MINOR_KINDS[UnitKinds.GetKind(unitDefID)]
+		)
 	end
 end
 
@@ -543,6 +563,9 @@ function gadget:Update()
 end
 
 function gadget:GameFrame(frame)
+	for _, view in pairs(views) do
+		try(view, view.scripts.tick, view.scripts, frame)
+	end
 	if frame % GAME_SPEED == 0 then
 		for _, flight in ipairs(flights:takeEnded(frame)) do
 			for _, view in pairs(views) do

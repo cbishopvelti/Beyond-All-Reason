@@ -7,6 +7,9 @@ local MINOR_HITS = 3 -- this many hits on a minor building are worth waking for
 
 local EVENT_NAMES = {
 	game_start = true,
+	script_message = true,
+	script_failed = true,
+	script_ended = true,
 	game_over = true,
 	unit_finished = true,
 	unit_destroyed = true,
@@ -84,6 +87,9 @@ function Updates.new(callbacks)
 			"factory_blocked",
 			"standing_order_ended",
 			"group_empty",
+			"script_message",
+			"script_failed",
+			"script_ended",
 			"missile_ready",
 			"missile_launched",
 			"missile_result",

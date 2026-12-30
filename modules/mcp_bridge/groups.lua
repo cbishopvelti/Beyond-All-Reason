@@ -296,6 +296,9 @@ function Groups:isStandingBy(unitID)
 	if not group then
 		return false
 	end
+	if group.isScripted and not group.members[unitID].isReleased then
+		return true
+	end
 	for kind, order in pairs(group.orders) do
 		if KINDS[kind].isStandingBy(group.members[unitID], order) then
 			return true
@@ -330,6 +333,47 @@ function Groups:getOrderable(name)
 			)
 	end
 	return unitIDs, retreating
+end
+
+---The members that a script may command: all but those that retreat or that got a direct order.
+---@param name string
+---@return UnitID[]
+function Groups:getScripted(name)
+	local unitIDs = {}
+	local group = self.groups[name]
+	if group then
+		for _, unitID in ipairs(table.sortedKeys(group.members)) do
+			local member = group.members[unitID]
+			if self:isOwnUnit(unitID) and not member.retreat and not member.isReleased and not member.heldBy then
+				unitIDs[#unitIDs + 1] = unitID
+			end
+		end
+	end
+	return unitIDs
+end
+
+---@param name any
+---@return boolean canScript
+---@return string? err
+function Groups:canScript(name)
+	local group = self.groups[name]
+	if not group then
+		return false, getMissingText(name)
+	end
+	for kind in pairs(group.orders) do
+		if kind ~= "retreat" and kind ~= "avoid_guns" then
+			return false, "A script takes the place of " .. kind .. "; cancel that first"
+		end
+	end
+	return true
+end
+
+---@param name string
+---@param isScripted boolean
+function Groups:setScripted(name, isScripted)
+	if self.groups[name] then
+		self.groups[name].isScripted = isScripted
+	end
 end
 
 --------------------------------------------------------------------------------
