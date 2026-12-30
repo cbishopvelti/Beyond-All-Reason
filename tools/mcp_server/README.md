@@ -27,23 +27,40 @@ For a client with a JSON configuration:
 
 Then start a match in one of two ways, and turn on the MCP Bridge widget in the widget list (F11):
 
-- **An LLM plays a team of its own.** In the lobby, add `Inactive AI` for that team. You play another team, or
-  spectate.
-- **An LLM plays your team.** Leave `Inactive AI` out.
+- **An LLM plays a team of its own.** In the lobby, press Add AI on that team and pick the LLM's session by name, which
+  needs the [lobby add-on](#lobby-add-on). Without the add-on, pick `Inactive AI`. You play another team, or spectate.
+- **An LLM plays your team.** Add neither.
 
 Ask the LLM to play. The game and the server may start in either order, and the server connects again when the game
 restarts.
 
+### Lobby add-on
+
+The lobby is a program of its own, so the add-on is installed into its folder. Close the lobby, and run:
+
+```sh
+uv run --directory /path/to/BAR.sdd/tools/mcp_server bar-mcp --install-lobby
+```
+
+This finds the BAR data folder, the one that holds `games` and `LuaMenu`, when the repository is its `games/BAR.sdd`. Else
+give the folder at the end of the command. It copies three files into `LuaMenu`, and turns on `loadLocalWidgets` in
+`LuaMenu/Config/IGL_data.lua`, which lets the lobby load every widget in `LuaMenu/Widgets`. Run it again after updating
+the repository. To remove the add-on, delete `LuaMenu/Widgets/gui_mcp_ai_list.lua` and `LuaMenu/mcp_bridge`.
+
+In a skirmish, the Choose AI window then lists every session that is connected, and the match gives each its team. "AI
+over MCP" is for a session that you open later. A session you picked and then restarted counts as a new one, so give
+it its team in the MCP panel.
+
 ### Several AIs at once
 
-Every session of an MCP client starts its own server, and plays one team. So for two LLMs, add two `Inactive AI` teams in the
-lobby and open two sessions, of the same client or of different ones. All of them connect to the one game, with no
-further setup.
+Every session of an MCP client starts its own server, and plays one team. So for two LLMs, open two sessions, of the same
+client or of different ones, and add a team for each in the lobby. All of them connect to the one game, with no further
+setup.
 
-Each gets a free team of these as it connects. The MCP panel in the game shows who plays what, and lets you change it. The
-LLM is told its team when it gets one, and again when that changes.
+A session that you did not pick by name gets a free team as it connects. The MCP panel in the game shows who plays what,
+and lets you change it. The LLM is told its team when it gets one, and again when that changes.
 
-The panel lists a session under its client's name, such as `claude-code`. To choose the name, add `--name` to the end of
+The lobby and the panel list a session under its client's name, such as `claude-code`. To choose the name, add `--name` to the end of
 the command:
 
 ```sh
@@ -100,6 +117,7 @@ The tests run the server between an MCP client and a simulated game on a socket.
 | --- | --- |
 | `src/bar_mcp/game.py` | The connection to the game, the team it gives, requests, and merging of updates |
 | `src/bar_mcp/tools.py` | The tools' descriptions and parameters |
+| `src/bar_mcp/lobby.py` | The installer of the lobby add-on |
 | `src/bar_mcp/server.py` | The MCP server, `wait_for_update`, the channel, and the command line |
 
 A new method in the bridge needs a model in `tools.py`, and nothing else here.

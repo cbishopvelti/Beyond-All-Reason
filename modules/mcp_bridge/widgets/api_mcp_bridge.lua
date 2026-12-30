@@ -12,6 +12,7 @@ function widget:GetInfo()
 	}
 end
 
+local ClientNames = require("modules/mcp_bridge/client_names")
 local GameSpeed = require("modules/mcp_bridge/game_speed")
 local Listener = require("modules/mcp_bridge/listener")
 local Seats = require("modules/mcp_bridge/seats")
@@ -20,11 +21,9 @@ local Teams = require("modules/mcp_bridge/teams")
 local PROTOCOL = 2
 local DEFAULT_PORT = 51235
 local REFUSAL_CHECK_SECONDS = 1
-local MAX_NAME_LENGTH = 40
-local DEFAULT_CLIENT_NAME = "MCP client"
 
-local NO_TEAM_FREE = "No team is free."
-local TEAM_TAKEN = "The player took your team away."
+local NO_TEAM_FREE = "No team is free. The player gives out teams in the MCP panel."
+local TEAM_TAKEN = "The player took your team away, and gives out teams in the MCP panel."
 
 ---@class McpClient
 ---@field clientID integer
@@ -38,6 +37,7 @@ local requests = {} ---@type McpRequest[] what the gadget has yet to take
 local ownTeamID ---@type TeamID?
 local playableTeamIDs = {} ---@type TeamID[]
 local hasMcpTeams = false
+local chosenKeys = {} ---@type table<TeamID, string> the client that the player chose for the team in the lobby
 -- The engine has an ID for the match only once it starts, and clients may connect before that.
 local matchID = string.format("%x-%x", os.time(), math.random(0, 0xFFFFFF))
 local version = 0
@@ -96,6 +96,7 @@ local function findPlayableTeams()
 		if Teams.IsMcpTeam(teamID) then
 			playableTeamIDs[#playableTeamIDs + 1] = teamID
 			hasMcpTeams = true
+			chosenKeys[teamID] = Teams.GetChosenClientKey(teamID)
 		end
 	end
 	if not Spring.GetSpectatingState() then
@@ -105,15 +106,22 @@ local function findPlayableTeams()
 	table.sort(playableTeamIDs)
 end
 
----The teams for a new client, best first: the one it had, then those that still live. The player's own is left out where
----there are teams for AIs, because the player means to play it.
+---The teams for a new client, best first: the one it had, the one chosen for it in the lobby, then those that still live
+---and were not chosen for another. The player's own is left out where there are teams for AIs, because the player means to
+---play it.
 ---@param previousTeamID TeamID?
+---@param clientKey string?
 ---@return TeamID[]
-local function getOffers(previousTeamID)
+local function getOffers(previousTeamID, clientKey)
 	local offers = { previousTeamID }
 	for _, teamID in ipairs(playableTeamIDs) do
+		if clientKey and chosenKeys[teamID] == clientKey then
+			offers[#offers + 1] = teamID
+		end
+	end
+	for _, teamID in ipairs(playableTeamIDs) do
 		local _, _, isDead = Spring.GetTeamInfo(teamID, false)
-		if not isDead and not (hasMcpTeams and teamID == ownTeamID) then
+		if not isDead and not chosenKeys[teamID] and not (hasMcpTeams and teamID == ownTeamID) then
 			offers[#offers + 1] = teamID
 		end
 	end
@@ -122,26 +130,6 @@ end
 
 --------------------------------------------------------------------------------
 -- Clients ---------------------------------------------------------------------
-
----@param wanted string
----@return string
-local function makeUniqueName(wanted)
-	-- the name goes on screen, where control characters change the colour
-	local base = wanted:gsub("[^\32-\126]", ""):sub(1, MAX_NAME_LENGTH):trim()
-	if base == "" then
-		base = DEFAULT_CLIENT_NAME
-	end
-	local isTaken = {}
-	for _, client in pairs(clients) do
-		isTaken[client.name] = true
-	end
-	local name, number = base, 1
-	while isTaken[name] do
-		number = number + 1
-		name = base .. " " .. number
-	end
-	return name
-end
 
 local function greet(clientID, hello)
 	if hello.type ~= "hello" or type(hello.name) ~= "string" or type(hello.protocol) ~= "number" then
@@ -155,7 +143,15 @@ local function greet(clientID, hello)
 		listener:close(clientID)
 		return
 	end
-	clients[clientID] = { clientID = clientID, name = makeUniqueName(hello.name), isSettled = false }
+	local isTaken = {}
+	for _, client in pairs(clients) do
+		isTaken[client.name] = true
+	end
+	clients[clientID] = {
+		clientID = clientID,
+		name = ClientNames.MakeUnique(hello.name, isTaken),
+		isSettled = false,
+	}
 	version = version + 1
 	send(clientID, {
 		type = "welcome",
@@ -166,7 +162,7 @@ local function greet(clientID, hello)
 	})
 	local previous = hello.previous
 	local isSameMatch = type(previous) == "table" and previous.game_id == matchID
-	seats:welcome(clientID, getOffers(isSameMatch and previous.team_id or nil))
+	seats:welcome(clientID, getOffers(isSameMatch and previous.team_id or nil, hello.client_key))
 end
 
 ---@param clientID integer

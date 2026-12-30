@@ -11,7 +11,8 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 - The gadget answers queries, gives orders and sends updates. It reads through `CallAsTeam`, so the engine limits each
   client to what its own team can see.
 - A client can play an open team, or the local player's own. A team is open when its AI in the lobby is `Inactive AI`
-  (`NullAI`) or `MCPAI`. The lobby lists `MCPAI` only while its "Simplified AI list" setting is off.
+  (`NullAI`) or `MCPAI`. Without the add-on below, the lobby
+  lists `MCPAI` only while its "Simplified AI list" setting is off.
 - The bridge is off by default. It does nothing in replays, or when another human player is in the game. Spectators are
   fine, so the local player can watch AIs play each other.
 - Only a widget shipped with the game gets `socket`; a copy in the user's `LuaUI/Widgets` does not.
@@ -20,7 +21,9 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 | --- | --- |
 | `widgets/api_mcp_bridge.lua` | The widget: requests in, answers and updates out, `WG.mcpBridge` |
 | `widgets/gui_mcp_panel.lua` | The panel that shows and changes who plays which team |
-| `listener.lua` | The TCP listener |
+| `lobby/gui_mcp_ai_list.lua` | An add-on for the lobby, which `bar-mcp --install-lobby` copies there |
+| `listener.lua` | The TCP listener, for the widget and the lobby add-on |
+| `client_names.lua` | Names for clients, for both too |
 | `seats.lua` | Which client plays which team |
 | `teams.lua` | Which teams may be played, their names and factions |
 | `gadgets/api_mcp_bridge.lua` | The gadget: runs methods as a team, records events, gives checked orders in synced code |
@@ -34,10 +37,17 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 
 ## Who plays what
 
-A client that connects gets, in this order: the team it had earlier in this match, if that is free; the free open team
-with the lowest ID; or, in a match without open teams, the local player's own team. Otherwise it waits without a team.
+A client that connects gets, in this order: the team it had earlier in this match, if that is free; the team that the
+player chose it for in the lobby; the free open team with the lowest ID that was not chosen for another client; or, in a
+match without open teams, the local player's own team. Otherwise it waits without a team.
 The player changes this in the panel at any time. A client plays one team at most, and a team has one client at most. A
 team whose client leaves stands idle until another takes it.
+
+### In the lobby
+
+The lobby add-on listens on the same port while no match runs, and greets clients as a match does, with a `seat` that has
+no team. It lists them in the lobby's Choose AI window. Choosing one adds `MCPAI` with the option `mcp_client`, which holds
+the client's `client_key`; the match reads it with `Spring.GetAIInfo`. The team keeps the client's name.
 
 ### `WG.mcpBridge`
 
@@ -63,12 +73,13 @@ The server speaks first. The widget answers `welcome`, or `rejected` and closes.
 `hello` closes the connection, which also keeps web pages out: a browser can reach the port, but begins with HTTP.
 
 ```json
-{"type":"hello","protocol":2,"name":"claude-code","previous":{"game_id":"ab12","team_id":1}}
+{"type":"hello","protocol":2,"name":"claude-code","client_key":"9f3a","previous":{"game_id":"ab12","team_id":1}}
 {"type":"welcome","protocol":2,"game_id":"ab12","game":"Beyond All Reason","map":"Supreme Isthmus v2.1"}
 {"type":"rejected","reason":"this game speaks protocol 2, not 1"}
 ```
 
-`name` is what the player sees in the panel. `previous` is the last seat the server had, left out when it had none.
+`name` is what the player sees in the lobby and the panel. `client_key` is letters and digits that stay the same while the
+server runs, by which the match knows the client chosen in the lobby. `previous` is the last seat the server had, left out when it had none.
 
 ### Seats, widget to server
 

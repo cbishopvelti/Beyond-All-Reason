@@ -10,6 +10,7 @@ import os
 import sys
 import time
 from importlib.metadata import version
+from pathlib import Path
 from typing import Any
 
 from mcp import types
@@ -20,6 +21,7 @@ from mcp.shared.message import SessionMessage
 from pydantic import ValidationError
 
 from bar_mcp.game import DEFAULT_PORT, Game, GameError
+from bar_mcp.lobby import InstallError, install
 from bar_mcp.tools import METHODS, WAIT_FOR_UPDATE, WaitForUpdate, describe
 
 logger = logging.getLogger(__name__)
@@ -198,7 +200,22 @@ def main() -> None:
         help="push updates into Claude Code as channel messages, instead of offering wait_for_update",
     )
     parser.add_argument("--name", help="what the player sees in the game's MCP panel; the MCP client's name by default")
+    parser.add_argument(
+        "--install-lobby",
+        nargs="?",
+        const="",
+        metavar="FOLDER",
+        help="instead of serving, install the lobby add-on that lists connected AIs in the Choose AI window, into this "
+        "BAR data folder; by default the one that this repository is the game of. Close the lobby first",
+    )
     arguments = parser.parse_args()
+    if arguments.install_lobby is not None:
+        try:
+            lobby = install(Path(arguments.install_lobby) if arguments.install_lobby else None)
+        except InstallError as error:
+            parser.error(str(error))
+        print(f"Installed the add-on in {lobby}. Run this again after updating the repository.")
+        return
     port = os.environ.get("BAR_MCP_PORT", str(DEFAULT_PORT))
     if not port.isdecimal() or not 0 < int(port) < 65536:
         parser.error(f"BAR_MCP_PORT is not a port number: {port}")
