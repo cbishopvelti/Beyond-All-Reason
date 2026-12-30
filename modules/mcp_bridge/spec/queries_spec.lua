@@ -98,7 +98,7 @@ describe("MCP queries", function()
 				buildSpeed = 300,
 				buildDistance = 145,
 				buildOptions = { SOLAR, EXTRACTOR, LAB },
-				weapons = { { weaponDef = 0, onlyTargets = { notsub = true } } },
+				weapons = { { weaponDef = 0, onlyTargets = { notsub = true } }, { weaponDef = 2, onlyTargets = {} } },
 			}),
 			makeUnitDef(LAB, "armlab", { isFactory = true, buildSpeed = 150, buildOptions = { TANK } }),
 			makeUnitDef(SOLAR, "armsolar", { energyUpkeep = -20, customParams = { unitgroup = "energy" } }),
@@ -182,7 +182,11 @@ describe("MCP queries", function()
 			},
 			UnitDefs = unitDefs,
 			UnitDefNames = unitDefNames,
-			WeaponDefs = { [0] = makeWeaponDef({}), [1] = makeWeaponDef({ type = "Shield" }) },
+			WeaponDefs = {
+				[0] = makeWeaponDef({}),
+				[1] = makeWeaponDef({ type = "Shield" }),
+				[2] = makeWeaponDef({ type = "DGun", manualFire = true }),
+			},
 			FeatureDefs = { { name = "armstump_dead" } },
 			BAR = { Lava = { isLavaMap = false } },
 			gl = {
@@ -230,7 +234,10 @@ describe("MCP queries", function()
 				end,
 				GetGameRulesParam = function() end,
 				GetTeamRulesParam = function(teamID, key)
-					return (teamRules[teamID] or {})[key]
+					local value = (teamRules[teamID] or {})[key]
+					if value ~= nil then -- the engine returns nothing, not nil, for a param it hides
+						return value
+					end
 				end,
 				GetTeamRulesParams = function(teamID)
 					return teamRules[teamID]
@@ -607,6 +614,7 @@ describe("MCP queries", function()
 			local tank = queries.get_unit_type({ name = "armstump" })
 
 			assert.is_near(60, tank.dps, 1e-3)
+			assert.is_near(60, commander.dps, 1e-3) -- without its D-gun
 			assert.is_false(tank.targets_air)
 			assert.is_true(commander.targets_air)
 			assert.are.equal(2, tank.tech_level)

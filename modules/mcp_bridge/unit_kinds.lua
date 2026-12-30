@@ -60,7 +60,7 @@ local function needsOrders(unitDefID)
 	return kind == "factory" or (kind == "builder" and UnitDefs[unitDefID].speed > 0)
 end
 
----Summed over the unit's guns, at point blank and without paralyzers.
+---Summed over the unit's guns, at point blank, without paralyzers and D-guns.
 ---@param unitDef UnitDef
 ---@return number
 local function getDamagePerSecond(unitDef)
@@ -68,7 +68,7 @@ local function getDamagePerSecond(unitDef)
 	local total = 0.0
 	for _, weapon in ipairs(unitDef.weapons) do
 		local weaponDef = WeaponDefs[weapon.weaponDef]
-		if isGun(weaponDef) and not weaponDef.paralyzer then
+		if isGun(weaponDef) and not weaponDef.paralyzer and not weaponDef.manualFire then
 			local damage = math.max(weaponDef.damages[armorDefault] or 0, weaponDef.damages[armorVtol] or 0)
 			local _, damagePerSecond = weaponInfo.GetDamagePerSecond(weaponDef, damage)
 			total = total + damagePerSecond

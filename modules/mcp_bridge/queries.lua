@@ -108,7 +108,8 @@ end
 ---@return string
 local function getFaction(teamID)
 	-- An enemy's start unit is hidden, which leaves the side it chose in the lobby.
-	local startUnitDef = UnitDefs[tonumber(Spring.GetTeamRulesParam(teamID, "startUnit"))]
+	local startUnit = Spring.GetTeamRulesParam(teamID, "startUnit")
+	local startUnitDef = startUnit and UnitDefs[tonumber(startUnit)]
 	if startUnitDef then
 		for _, side in ipairs(Spring.GetSideData()) do
 			if side.startUnit == startUnitDef.name then
