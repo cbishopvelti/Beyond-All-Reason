@@ -20,8 +20,17 @@ local EVENT_NAMES = {
 	standing_order_fired = true,
 	standing_order_ended = true,
 	group_empty = true,
+	missile_ready = true,
+	missile_launched = true,
+	missile_result = true,
+	enemy_nuke_launched = true,
+	enemy_nuke_result = true,
 }
 
+-- These do not wait for the least time between updates.
+local URGENT = { enemy_nuke_launched = true, missile_result = true }
+
+local MERGED = { enemy_nuke_launched = true }
 local MERGED_BY_AREA = { under_attack = true }
 local MERGED_BY_ORDER = { standing_order_fired = true }
 local MERGED_BY_AREA_AND_NAME = { unit_destroyed = true, enemy_spotted = true, enemy_destroyed = true }
@@ -44,6 +53,7 @@ local LIMITS = {
 ---@field private minor table<table, boolean> attacks on nothing but minor buildings
 ---@field private dropped integer
 ---@field private wakePending boolean
+---@field private isUrgent boolean
 ---@field private lastSentFrame integer
 ---@field private resourceStates table<string, "low"|"full"|nil>
 local Updates = {}
@@ -74,6 +84,11 @@ function Updates.new(callbacks)
 			"factory_blocked",
 			"standing_order_ended",
 			"group_empty",
+			"missile_ready",
+			"missile_launched",
+			"missile_result",
+			"enemy_nuke_launched",
+			"enemy_nuke_result",
 		},
 	})
 	return self
@@ -85,6 +100,7 @@ function Updates:clear()
 	self.minor = {}
 	self.dropped = 0
 	self.wakePending = false
+	self.isUrgent = false
 end
 
 ---@param frame integer
@@ -127,6 +143,9 @@ end
 
 local function mergeKey(event)
 	local name = event.event
+	if MERGED[name] then
+		return name
+	end
 	if MERGED_BY_ORDER[name] then
 		return name .. ":" .. event.order .. ":" .. event.group
 	end
@@ -165,6 +184,7 @@ end
 function Updates:record(event, frame, isMinor)
 	if self.wakes[event.event] then
 		self.wakePending = true
+		self.isUrgent = self.isUrgent or URGENT[event.event] or false
 	end
 
 	local attacker = event.attacker
@@ -274,7 +294,7 @@ end
 ---@param frame integer
 function Updates:tick(frame)
 	local elapsed = (frame - self.lastSentFrame) / Game.gameSpeed
-	if self.wakePending and elapsed >= self.settings.min_gap_seconds then
+	if self.wakePending and (self.isUrgent or elapsed >= self.settings.min_gap_seconds) then
 		self.wakePending = self:hasWakingEvent()
 		if self.wakePending then
 			self:send("event", frame)

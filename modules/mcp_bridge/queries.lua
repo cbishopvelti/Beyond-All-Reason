@@ -6,6 +6,7 @@ local areas = require("modules/mcp_bridge/areas")
 local buildSites = require("modules/mcp_bridge/build_sites")
 local enemyMemory = require("modules/mcp_bridge/enemy_memory")
 local guide = require("modules/mcp_bridge/guide")
+local missiles = require("modules/mcp_bridge/missiles")
 local orderNames = require("modules/mcp_bridge/order_names")
 local overview = require("modules/mcp_bridge/overview")
 local teams = require("modules/mcp_bridge/teams")
@@ -315,10 +316,11 @@ end
 ---@return table
 local function describeMemory(memory)
 	local unitDef = UnitDefs[memory.defID]
+	local isArmed = unitDef.maxWeaponRange > 0 and getKind(memory.defID) ~= "building"
 	return {
 		unit_id = memory.unitID,
 		name = unitDef.name,
-		max_range = unitDef.maxWeaponRange > 0 and round(unitDef.maxWeaponRange) or nil,
+		max_range = isArmed and round(unitDef.maxWeaponRange) or nil,
 		x = toElmos(memory.x),
 		z = toElmos(memory.z),
 		last_seen = math.floor(memory.frame / Game.gameSpeed),
@@ -661,6 +663,7 @@ function queries.get_summary(teamID)
 		visible_enemies = visibleEnemies,
 		remembered_enemies = rememberedEnemies,
 		wind = round(windStrength),
+		missiles = missiles.CountReady(Spring.GetTeamUnits(teamID)),
 	}
 end
 
@@ -827,6 +830,7 @@ function queries.get_unit(teamID, params)
 	if relation == "enemy" then
 		return unit
 	end
+	unit.missiles = missiles.GetState(unitID)
 	unit.orders = getOrders(unitID, getKind(unitDefID) == "factory")
 	local states = Spring.GetUnitStates(unitID)
 	if states then
@@ -867,6 +871,7 @@ function queries.get_unit_type(_teamID, params)
 		max_range = round(unitDef.maxWeaponRange),
 		dps = round(unitKinds.GetDamagePerSecond(unitDef)),
 		targets_air = targetsAir(unitDef),
+		missile = missiles.DescribeType(unitDefID),
 		kind = getKind(unitDefID),
 		tech_level = getTechLevel(unitDef),
 		footprint = { x = unitDef.xsize * Game.squareSize, z = unitDef.zsize * Game.squareSize },
