@@ -7,6 +7,13 @@ local UNKNOWN_TO_SYNCED = "SYNCED_NOSHORTNAME" -- what the engine tells synced c
 
 local Teams = {}
 
+---Whether the team is meant for a client and nothing else. An Inactive AI may well be left without one.
+---@param teamID TeamID
+---@return boolean
+function Teams.IsForMcp(teamID)
+	return Spring.GetTeamLuaAI(teamID) == MCP_AI
+end
+
 ---Whether the team waits for a client. Synced code cannot tell engine AIs apart, so there any of them passes.
 ---@param teamID TeamID
 ---@return boolean

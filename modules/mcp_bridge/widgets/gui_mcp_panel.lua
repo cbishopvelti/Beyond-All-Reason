@@ -21,6 +21,7 @@ local FittedText = require("luaui/Include/keybind_text")
 ---@field isOwn boolean
 ---@field clientID integer?
 ---@field code string? with which a client gets the team
+---@field warning McpWarning? why the AI is not being played
 
 ---@class McpPanelClient
 ---@field clientID integer
@@ -53,6 +54,7 @@ local mathMin = math.min
 local isInRect = math.isInRect
 
 local BLUR_NAME = "mcppanel"
+local WARNING_SOUND = "sounds/ui/warning1.wav"
 local CLICK_SOUND = "LuaUI/Sounds/buildbar_waypoint.wav"
 local ROW_HEIGHT = 0.024 -- of the view height at ui_scale 1, as is the width
 local PANEL_WIDTH = 0.32
@@ -161,9 +163,34 @@ local function getSetup()
 	return list, wrap({ DIM_TEXT .. BAR.I18N(copied or "ui.mcpPanel.connectHelp", { port = status.port }) })
 end
 
+---@param team McpPanelTeam
+---@return string? warning
+local function getWarning(team)
+	if not team.warning then
+		return nil
+	end
+	local client = getClient(team.clientID)
+	local key = team.warning == "missing" and team.code and "missingWithCode" or team.warning
+	return WARNING_TEXT
+		.. BAR.I18N("ui.mcpPanel.warning." .. key, {
+			team = cleanName(team.name),
+			client = client and cleanName(client.name),
+			code = team.code,
+		})
+end
+
+---@return string[] text of what keeps an AI from playing, shown also while the panel is small
+local function getWarnings()
+	local text = {}
+	for _, team in ipairs(teams) do
+		text[#text + 1] = getWarning(team)
+	end
+	return text
+end
+
 ---@return string[]
 local function getNotes()
-	local text = {}
+	local text = getWarnings()
 	if #teams == 0 then
 		text[#text + 1] = DIM_TEXT .. BAR.I18N("ui.mcpPanel.noTeams")
 	end
@@ -231,7 +258,7 @@ local function layOut()
 	else
 		isSmall = collapsed
 	end
-	notes = isSmall and {} or getNotes()
+	notes = isSmall and wrap(getWarnings()) or getNotes()
 	local shownTeams = isSmall and {} or teams
 	buttons, help = {}, {}
 	if not isSmall then
@@ -422,8 +449,18 @@ local function readBridge()
 	end
 	local currentVersion = current.GetVersion()
 	if current ~= bridge or currentVersion ~= version then
+		local warned = {}
+		for _, team in ipairs(current == bridge and teams or {}) do
+			warned[team.teamID] = team.warning
+		end
 		bridge, version = current, currentVersion
 		teams, clients, status = current.GetTeams(), current.GetClients(), current.GetStatus()
+		for _, team in ipairs(teams) do
+			if team.warning and not warned[team.teamID] then
+				Spring.PlaySoundFile(WARNING_SOUND, 0.6, "ui")
+				break
+			end
+		end
 		rebuild()
 	end
 end

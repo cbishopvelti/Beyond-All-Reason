@@ -47,10 +47,11 @@ describe("MCP Panel widget", function()
 	local teams ---@type table[]
 	local clients ---@type table[]
 	local clipboard ---@type string?
+	local sounds ---@type string[]
 	local archive ---@type string where the game is
 
 	local function start(config)
-		widget, printed, lists = {}, {}, {}
+		widget, printed, lists, sounds = {}, {}, {}, {}
 		local noop = function() end
 		local font = setmetatable({
 			GetTextWidth = function(_, text)
@@ -119,7 +120,9 @@ describe("MCP Panel widget", function()
 				IsGUIHidden = function()
 					return false
 				end,
-				PlaySoundFile = noop,
+				PlaySoundFile = function(name)
+					sounds[#sounds + 1] = name
+				end,
 				SetClipboard = function(text)
 					clipboard = text
 				end,
@@ -222,6 +225,32 @@ describe("MCP Panel widget", function()
 		for _, text in ipairs({ "ownTeam Chris", "Red", "Blue", "nobody", "alpha", "beta", "waiting gamma" }) do
 			assert.is_true(shows(text), text)
 		end
+	end)
+
+	it("warns of an AI that nobody plays, with a sound once, and even while it is small", function()
+		start({ cornerX = 1, cornerY = 1, collapsed = true })
+		local bridge = newBridge(teams, clients)
+		WG.mcpBridge = bridge
+		widget:Update()
+		assert.same({}, sounds)
+		teams = table.map(teams, table.copy)
+		teams[2].warning = "quiet"
+		teams[3].warning, teams[3].clientID, teams[3].code = "missing", nil, "4827"
+		bridge.GetTeams = function()
+			return teams
+		end
+		bridge.Assign(0, nil)
+		widget:Update()
+		bridge.Assign(0, nil)
+		widget:Update()
+		assert.equal(1, #sounds)
+		local text = {}
+		for _, line in ipairs(printed) do
+			text[#text + 1] = line.text
+		end
+		text = table.concat(text, " ")
+		assert.is_truthy(text:find("quiet", 1, true) and text:find("alpha", 1, true))
+		assert.is_truthy(text:find("missingWithCode", 1, true) and text:find("4827", 1, true))
 	end)
 
 	it("gives a free team to a waiting AI", function()

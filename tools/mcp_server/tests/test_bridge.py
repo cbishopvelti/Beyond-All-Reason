@@ -95,6 +95,8 @@ def test_a_tool_call_reaches_the_game_and_its_result_comes_back():
             assert result == {"units": [], "total": 0}
             assert request["method"] == "list_units"
             assert request["params"] == {"scope": "enemy", "x": 10, "z": 20.5, "radius": 300}
+            await asyncio.gather(call(client, "get_summary"), player.answer(ok=True, result={}))
+            assert player.activity[-3:] == [True, False, True]
 
     asyncio.run(scenario())
 
@@ -275,8 +277,8 @@ def test_two_llms_play_their_own_teams():
             keys = [player.hello.pop("client_key") for player in players]
             assert keys[0] != keys[1]
             assert [player.hello for player in players] == [
-                {"type": "hello", "protocol": 2, "name": "claude-code"},
-                {"type": "hello", "protocol": 2, "name": "blue"},
+                {"type": "hello", "protocol": 2, "name": "claude-code", "reports_activity": True},
+                {"type": "hello", "protocol": 2, "name": "blue", "reports_activity": True},
             ]
             teams = [(await call(client, "wait_for_update"))["seat"]["team_id"] for client in (red, blue)]
             assert sorted(teams) == [1, 2]

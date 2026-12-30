@@ -26,6 +26,7 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 | `listener.lua` | The TCP listener, for the widget and the lobby add-on |
 | `client_setup.lua` | The settings for MCP clients that the panel and the lobby add-on show |
 | `client_names.lua` | Names for clients, for both too |
+| `client_watch.lua` | Notices the AIs that nobody plays, or whose LLM has stopped |
 | `seats.lua` | Which client plays which team |
 | `teams.lua` | Which teams may be played, their names and factions |
 | `gadgets/api_mcp_bridge.lua` | The gadget: runs methods as a team, records events, gives checked orders in synced code |
@@ -92,9 +93,14 @@ For the panel. It exists while the widget runs.
 | --- | --- |
 | `GetVersion()` | A number that changes whenever any result below would |
 | `GetStatus()` | `{ listening = boolean, port = integer, problem = string? }` |
-| `GetTeams()` | A list by team ID: `teamID`, `name`, `isOwn` (boolean), `clientID` (nil while nobody plays it), `code` (nil if the lobby gave none) |
+| `GetTeams()` | A list by team ID: `teamID`, `name`, `isOwn` (boolean), `clientID` (nil while nobody plays it), `code` (nil if the lobby gave none), `warning` (nil while all is well) |
 | `GetClients()` | A list by client ID: `clientID` (integer), `name` (unique, such as `claude-code 2`), `teamID` (nil while waiting) |
 | `Assign(teamID, clientID)` | Gives the team to the client, taking each from its present partner. With nil for `clientID`, frees the team |
+
+A `warning` says why an AI over MCP is not being played, for the panel to show: `missing` when it has had no client for 20
+seconds of the match, `silent` when the LLM of its client has made no call for 30 seconds since the start or since it got the
+team, and `quiet` when it made none for 90 seconds later on. The seconds are real ones. An Inactive AI and the player's own
+team get none, because they need no LLM.
 
 ## Protocol, version 2
 
@@ -108,14 +114,14 @@ The server speaks first. The widget answers `welcome`, or `rejected` and closes.
 `hello` closes the connection, which also keeps web pages out: a browser can reach the port, but begins with HTTP.
 
 ```json
-{"type":"hello","protocol":2,"name":"claude-code","client_key":"9f3a","previous":{"game_id":"ab12","team_id":1}}
+{"type":"hello","protocol":2,"name":"claude-code","client_key":"9f3a","reports_activity":true,"previous":{"game_id":"ab12","team_id":1}}
 {"type":"welcome","protocol":2,"game_id":"ab12","game":"Beyond All Reason","map":"Supreme Isthmus v2.1"}
 {"type":"rejected","reason":"this game speaks protocol 2, not 1"}
 ```
 
 `name` is what the player sees in the lobby and the panel. `client_key` is letters and digits that stay the same while the
 server runs, by which the match knows the client chosen in the lobby, or the code that the client joined with. `own_team` is `true` for a
-client that is to help the player, and else left out. `previous` is the last seat the server had, left out when it had none.
+client that is to help the player, and else left out. `reports_activity` is `true` for a server that sends `activity`. `previous` is the last seat the server had, left out when it had none.
 
 ### Seats, widget to server
 
@@ -144,6 +150,16 @@ request sent before it may still arrive after it.
 ```
 
 `id` is an integer the server picks. Answers may come in another order. Without a team, every request fails.
+
+### Activity, server to widget
+
+```json
+{"type":"activity","active":true}
+```
+
+`active` is `true` when the LLM calls a tool, `wait_for_update` included, and `false` when no call is running any more. The
+connection says nothing of that, because it lasts as long as the server does. A server that pushes updates over the
+channel sends none, because its LLM makes calls only when it has something to do.
 
 ### Updates, widget to server
 
