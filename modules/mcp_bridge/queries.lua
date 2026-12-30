@@ -3,7 +3,7 @@
 -- What only LuaUI knows comes from the Mcp* functions that widgets/api_mcp_bridge.lua registers.
 
 local areas = require("modules/mcp_bridge/areas")
-local buildSites = require("modules/mcp_bridge/build_sites")
+local buildPlaces = require("modules/mcp_bridge/build_places")
 local enemyMemory = require("modules/mcp_bridge/enemy_memory")
 local guide = require("modules/mcp_bridge/guide")
 local orderNames = require("modules/mcp_bridge/order_names")
@@ -21,7 +21,6 @@ local LIST_FEATURES_LIMIT = 50
 local LIST_FEATURES_LIMIT_MAX = 500
 local BUILD_RADIUS = 600
 local BUILD_RADIUS_MAX = 2000
-local BUILD_SEARCH_STEP = Game.squareSize * Game.footprintScale
 
 local SCOPES = { own = true, ally = true, enemy = true }
 local UNIT_DETAILS = { areas = true, ids = true, units = true }
@@ -30,8 +29,6 @@ local KINDS = { builder = true, factory = true, combat = true, building = true, 
 
 -- `visible_enemies` counts the ones known only from radar under this key.
 local UNKNOWN_UNIT = "unknown"
-
-local SPOTS_UNKNOWN = "Metal and geothermal spots are not known yet. Try again in a moment"
 
 -- Orders whose single param is a unit, or a feature numbered after the units.
 local TARGET_ORDERS = {
@@ -66,6 +63,7 @@ local spGetUnitPosition = Spring.GetUnitPosition
 local spGetUnitTeam = Spring.GetUnitTeam
 
 local getKind = unitKinds.GetKind
+local getTechLevel = unitKinds.GetTechLevel
 local isIdle = unitIdleStates.IsIdle
 
 --------------------------------------------------------------------------------
@@ -102,12 +100,6 @@ end
 ---@return string description
 local function getText(unitDefID)
 	return Script.LuaUI.McpGetUnitText(unitDefID)
-end
-
----@param unitDef UnitDef
----@return integer
-local function getTechLevel(unitDef)
-	return tonumber(unitDef.customParams.techlevel) or 1
 end
 
 ---@param unitDefIDs UnitDefID[]
@@ -443,153 +435,6 @@ local function targetsAir(unitDef)
 end
 
 --------------------------------------------------------------------------------
--- Build positions -------------------------------------------------------------
-
----@class McpSpot
----@field x number
----@field z number
----@field worth number? metal spots only
-
----@param unitDef UnitDef
----@param isMetal boolean
----@return boolean
-local function isExtractor(unitDef, isMetal)
-	if isMetal then
-		return unitDef.extractsMetal > 0
-	end
-	return unitDef.customParams.geothermal ~= nil
-end
-
----@param spot McpSpot
----@param isMetal boolean
----@return UnitID? unitID
-local function getSpotOccupant(spot, isMetal)
-	for _, unitID in ipairs(Spring.GetUnitsInCylinder(spot.x, spot.z, Game.extractorRadius)) do
-		local unitDefID = spGetUnitDefID(unitID)
-		if unitDefID and isExtractor(UnitDefs[unitDefID], isMetal) then
-			return unitID
-		end
-	end
-end
-
----Whether the new extractor may take over from the one on the spot. The game reclaims the old one.
----@param teamID TeamID
----@param occupantID UnitID
----@param unitDef UnitDef
----@return boolean
-local function isUpgrade(teamID, occupantID, unitDef)
-	return getRelation(teamID, spGetUnitTeam(occupantID)) ~= "enemy"
-		and not spGetUnitIsBeingBuilt(occupantID)
-		and getTechLevel(unitDef) > getTechLevel(UnitDefs[spGetUnitDefID(occupantID)])
-end
-
----@param teamID TeamID
----@return McpBuildSite[]
-local function getTeamBuildSites(teamID)
-	local builders = {}
-	for _, unitID in ipairs(Spring.GetTeamUnits(teamID)) do
-		local unitDefID = spGetUnitDefID(unitID)
-		if unitDefID and getKind(unitDefID) == "builder" then
-			builders[#builders + 1] = unitID
-		end
-	end
-	return buildSites.GetQueued(builders)
-end
-
----@param queued McpBuildSite[]
----@param unitDefID UnitDefID
----@param x number on the build grid
----@param z number
----@param facing integer
----@return boolean
-local function canBuildAt(queued, unitDefID, x, z, facing)
-	return Spring.TestBuildOrder(unitDefID, x, Spring.GetGroundHeight(x, z), z, facing) ~= 0
-		and not buildSites.FindOverlap(queued, { defID = unitDefID, x = x, z = z, facing = facing })
-end
-
----@param teamID TeamID
----@param unitDefID UnitDefID
----@param spots McpSpot[]
----@param isMetal boolean
----@param area MCPArea
----@param facing integer
----@return { x: number, z: number }?
-local function findSpotPosition(teamID, unitDefID, spots, isMetal, area, facing)
-	local best, bestDistance = nil, area.radius * area.radius
-	local queued = getTeamBuildSites(teamID)
-	for index, spot in ipairs(spots) do
-		local distance = math.distance2dSquared(spot.x, spot.z, area.x, area.z)
-		if distance <= bestDistance then
-			local positions
-			local occupantID = getSpotOccupant(spot, isMetal)
-			if not occupantID then
-				positions = Script.LuaUI.McpGetSpotPositions(isMetal, index, unitDefID, facing)
-			elseif isUpgrade(teamID, occupantID, UnitDefs[unitDefID]) then
-				local x, _, z = spGetUnitPosition(occupantID)
-				positions = { { x = x, z = z } }
-			end
-			local legal = {}
-			for _, position in ipairs(positions or {}) do
-				if canBuildAt(queued, unitDefID, position.x, position.z, facing) then
-					legal[#legal + 1] = position
-				end
-			end
-			if legal[1] then
-				best, bestDistance = math.getClosestPosition(spot.x, spot.z, legal), distance
-			end
-		end
-	end
-	return best
-end
-
----Walks square rings outwards. Spring.ClosestBuildPos would be faster, but it gives away units the team cannot see.
----@param teamID TeamID
----@param unitDefID UnitDefID
----@param area MCPArea
----@param facing integer
----@return { x: number, z: number }?
-local function findOpenPosition(teamID, unitDefID, area, facing)
-	local best, bestDistance = nil, area.radius * area.radius
-	local queued = getTeamBuildSites(teamID)
-
-	local function try(offsetX, offsetZ)
-		local x, z = area.x + offsetX, area.z + offsetZ
-		if x < 0 or z < 0 or x > Game.mapSizeX or z > Game.mapSizeZ then
-			return
-		end
-		local buildX, _, buildZ = Spring.Pos2BuildPos(unitDefID, x, Spring.GetGroundHeight(x, z), z, facing)
-		local distance = math.distance2dSquared(buildX, buildZ, area.x, area.z)
-		if
-			distance <= bestDistance
-			and (not best or distance < bestDistance)
-			and canBuildAt(queued, unitDefID, buildX, buildZ, facing)
-		then
-			best, bestDistance = { x = buildX, z = buildZ }, distance
-		end
-	end
-
-	for ring = 0, math.ceil(area.radius / BUILD_SEARCH_STEP) do
-		-- Snapping moves a position by at most one step, so later rings hold nothing nearer.
-		local nearest = (ring - 1) * BUILD_SEARCH_STEP
-		if best and nearest > 0 and nearest * nearest > bestDistance then
-			break
-		end
-		local edge = ring * BUILD_SEARCH_STEP
-		for offset = -edge, edge, BUILD_SEARCH_STEP do
-			try(offset, -edge)
-			if ring > 0 then
-				try(offset, edge)
-				if offset > -edge and offset < edge then
-					try(-edge, offset)
-					try(edge, offset)
-				end
-			end
-		end
-	end
-	return best
-end
-
---------------------------------------------------------------------------------
 -- Methods ---------------------------------------------------------------------
 
 ---@type table<string, fun(teamID: TeamID, params: table): table?, string?>
@@ -671,7 +516,7 @@ end
 local function describeSpots(teamID, spots, isMetal)
 	local byHolder = {}
 	for _, spot in ipairs(spots) do
-		local occupantID = getSpotOccupant(spot, isMetal)
+		local occupantID = buildPlaces.GetSpotOccupant(spot, isMetal)
 		local relation = occupantID and getRelation(teamID, spGetUnitTeam(occupantID)) or "free"
 		local holder = relation == "self" and "own" or relation
 		byHolder[holder] = byHolder[holder] or {}
@@ -687,7 +532,7 @@ end
 function queries.get_map(teamID)
 	local spots = Script.LuaUI.McpGetSpots()
 	if not spots then
-		return nil, SPOTS_UNKNOWN
+		return nil, buildPlaces.SPOTS_UNKNOWN
 	end
 	local _, _, minGround, maxGround = Spring.GetGroundExtremes()
 	local startX, _, startZ = Spring.GetTeamStartPosition(teamID)
@@ -919,26 +764,9 @@ function queries.find_build_position(teamID, params)
 		return nil, ("%s is not a building. Factories produce it"):format(unitDef.name)
 	end
 
-	local spots = Script.LuaUI.McpGetSpots()
-	if not spots then
-		return nil, SPOTS_UNKNOWN
-	end
-	local position
-	if isExtractor(unitDef, true) and not spots.isMetalMap then
-		position = findSpotPosition(teamID, unitDefID, spots.metal, true, area, facing)
-	elseif isExtractor(unitDef, false) then
-		position = findSpotPosition(teamID, unitDefID, spots.geo, false, area, facing)
-	else
-		position = findOpenPosition(teamID, unitDefID, area, facing)
-	end
+	local position, err = buildPlaces.Find(teamID, unitDefID, area, facing)
 	if not position then
-		return nil,
-			("Found no place for %s within %g elmos of %g, %g. Try a larger radius or another position"):format(
-				unitDef.name,
-				area.radius,
-				area.x,
-				area.z
-			)
+		return nil, err
 	end
 	return { x = toElmos(position.x), z = toElmos(position.z), facing = facing }
 end

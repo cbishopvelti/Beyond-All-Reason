@@ -15,10 +15,14 @@ from mcp import types
 from pydantic import Field
 
 from bar_mcp.game import Game, GameError
-from bar_mcp.server import INSTRUCTIONS, WAIT_INSTRUCTIONS, BridgeServer
+from bar_mcp.server import (
+    INSTRUCTIONS,
+    THEN_WAIT_INSTRUCTIONS,
+    WAIT_INSTRUCTIONS,
+    BridgeServer,
+)
 from bar_mcp.tools import (
     JOIN,
-    MAX_WAIT_SECONDS,
     METHODS,
     WAIT_FOR_UPDATE,
     Code,
@@ -31,8 +35,9 @@ from bar_mcp.tools import (
 IDLE_SECONDS = 30 * 60.0
 # One with a code takes no other team, and may have nothing to do until the user asks for something.
 CODE_IDLE_SECONDS = 6 * 60 * 60.0
-# Short, because Claude Desktop may hold back the calls of other chats meanwhile.
-WAIT_SECONDS = 15.0
+# With several chats, or in the lobby where another may be about to join. Shorter, because Claude Desktop may hold back
+# the calls of other chats meanwhile. Not too short, because each wait that ends without news costs the LLM a step.
+SHARED_WAIT_SECONDS = 30.0
 
 CHAT_INSTRUCTIONS = (
     """\
@@ -43,9 +48,10 @@ Without a code, ask the user for one. Then do what `tell_user` in its result say
 you wait in wait_for_update, and with the result of any other tool.
 
 """
-    + INSTRUCTIONS.format(updates=WAIT_INSTRUCTIONS)
+    + INSTRUCTIONS.format(updates=WAIT_INSTRUCTIONS, then_wait=THEN_WAIT_INSTRUCTIONS)
 )
-PLAYER = {"type": "string", "description": "Who you are: the `player` that join returned in this chat"}
+# Every tool has it, so `join` alone explains it.
+PLAYER = {"type": "string"}
 
 
 class Join(Params):
@@ -78,12 +84,6 @@ class Leave(Params):
     """Leave the game when the user is done with you. Your team stands idle until another player takes it."""
 
 
-class WaitBriefly(WaitForUpdate):
-    __doc__ = WaitForUpdate.__doc__
-
-    timeout_seconds: Annotated[float, Field(gt=0, description=f"Default 15, at most {MAX_WAIT_SECONDS}")] = WAIT_SECONDS
-
-
 @dataclass
 class ChatPlayer:
     game: Game
@@ -99,7 +99,7 @@ class ChatServer(BridgeServer):
     def __init__(self, port: int) -> None:
         super().__init__(Game(port), instructions=CHAT_INSTRUCTIONS)
         self._port = port
-        self._tools = METHODS | {WAIT_FOR_UPDATE: WaitBriefly, "leave": Leave}
+        self._tools = METHODS | {WAIT_FOR_UPDATE: WaitForUpdate, "leave": Leave}
         self._players: dict[str, ChatPlayer] = {}
         self._outdated: set[str] = set()
 
@@ -115,6 +115,11 @@ class ChatServer(BridgeServer):
         finally:
             for name in list(self._players):
                 await self._remove(name)
+
+    def _choose_wait(self, game: Game) -> float:
+        if len(self._players) == 1 and game.inbox.seat is not None:
+            return super()._choose_wait(game)
+        return SHARED_WAIT_SECONDS
 
     async def _list_tools(self, ctx: Any, params: types.PaginatedRequestParams | None) -> types.ListToolsResult:
         tools = [describe(JOIN, Join)]

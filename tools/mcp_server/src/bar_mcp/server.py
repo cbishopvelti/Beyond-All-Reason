@@ -21,7 +21,7 @@ from mcp.server.stdio import stdio_server
 from mcp.shared.message import SessionMessage
 from pydantic import ValidationError
 
-from bar_mcp.digest import digest_order_results
+from bar_mcp.digest import digest_order_results, has_failed_orders
 from bar_mcp.game import DEFAULT_PORT, Game, GameError
 from bar_mcp.lobby import InstallError, install
 from bar_mcp.tools import (
@@ -30,6 +30,7 @@ from bar_mcp.tools import (
     METHODS,
     WAIT_FOR_UPDATE,
     JoinWithCode,
+    Params,
     WaitForUpdate,
     describe,
 )
@@ -42,6 +43,7 @@ CHANNEL_NOTIFICATION = "notifications/claude/channel"
 # Nothing tells a channel when Claude's turn ends. This long without a tool call counts as finished.
 QUIET_SECONDS = 5.0
 JOIN_SECONDS = 3.0
+WAIT_SECONDS = 110.0
 
 INSTRUCTIONS = """\
 You command one team in Beyond All Reason, a real-time strategy game that keeps running while you think.
@@ -52,6 +54,9 @@ If it has `tell_user`, do that first: the user cannot see in the chat that you a
 get_guide says how the match is won and how to play it, get_summary, get_map and list_teams how it stands. \
 A group from set_group follows its standing orders without you. \
 Positions are x and z in elmos from the north-west corner. You see only what your team sees.
+
+With each step you read this whole chat again, which costs the user, so take few. Make all calls that do not need \
+each other's results side by side in one step, and give all your orders in one give_orders. {then_wait}
 
 When the player gives you a code of four digits, call join with it: it is your team's.
 
@@ -69,6 +74,7 @@ WAIT_INSTRUCTIONS = """\
 wait_for_update returns when something happens or a regular update is due. Your `instructions` say when to call it. \
 If they do not, call it whenever you have nothing left to do, until an update has a game_over event. set_updates changes how often updates come and which events \
 send one."""
+THEN_WAIT_INSTRUCTIONS = "With `then_wait: true` there you need no wait_for_update after it."
 CHANNEL_INSTRUCTIONS = """\
 Updates about the game arrive on their own as <channel source="beyond-all-reason" reason="schedule|event|seat">, on \
 a schedule and when something happens. The body is JSON: `summary` is what get_summary gives, or `changes` what differs \
@@ -97,7 +103,10 @@ class BridgeServer(Server):
             SERVER_NAME,
             version=version("bar-mcp"),
             instructions=instructions
-            or INSTRUCTIONS.format(updates=CHANNEL_INSTRUCTIONS if channel else WAIT_INSTRUCTIONS),
+            or INSTRUCTIONS.format(
+                updates=CHANNEL_INSTRUCTIONS if channel else WAIT_INSTRUCTIONS,
+                then_wait="" if channel else THEN_WAIT_INSTRUCTIONS,
+            ),
             on_list_tools=self._list_tools,
             on_call_tool=self._call_tool,
         )
@@ -139,7 +148,11 @@ class BridgeServer(Server):
         await self.game.play(self._player_name or "")
 
     async def _list_tools(self, ctx: Any, params: types.PaginatedRequestParams | None) -> types.ListToolsResult:
-        return types.ListToolsResult(tools=[describe(name, model) for name, model in self._tools.items()])
+        tools = [describe(name, model) for name, model in self._tools.items()]
+        if self.channel:
+            for tool in tools:
+                tool.input_schema.get("properties", {}).pop("then_wait", None)
+        return types.ListToolsResult(tools=tools)
 
     async def _call_tool(self, ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
         return await self._respond(self.game, self._run_tool(self.game, params.name, params.arguments or {}))
@@ -166,14 +179,23 @@ class BridgeServer(Server):
         if name not in self._tools:
             raise GameError(f"There is no tool named {name}.")
         params = self._tools[name].model_validate(arguments)
+        with game.tally.count(name):
+            return await self._run(game, name, params)
+
+    async def _run(self, game: Game, name: str, params: Params) -> Any:
         if isinstance(params, WaitForUpdate):
             return await self._wait_for_update(game, params.timeout_seconds)
         if isinstance(params, JoinWithCode):
             await game.join_with(params.code)
             return await self._wait_for_seat(game)
         sent = params.model_dump(exclude_none=True)
+        then_wait = sent.pop("then_wait", False) and not self.channel
         result = await game.request(name, sent)
-        return digest_order_results(result, sent["orders"]) if name == "give_orders" else result
+        if name == "give_orders":
+            result = digest_order_results(result, sent["orders"])
+        if not then_wait or has_failed_orders(result):
+            return result
+        return {**result, "update": await self._wait_for_update(game, None)}
 
     async def _wait_for_seat(self, game: Game) -> dict[str, Any]:
         try:
@@ -183,14 +205,22 @@ class BridgeServer(Server):
             return {"problem": game.problem}
         return game.inbox.take_seat() or {}
 
-    async def _wait_for_update(self, game: Game, timeout_seconds: float) -> dict[str, Any]:
+    def _choose_wait(self, game: Game) -> float:
+        """How long to wait for an update when the LLM does not say."""
+        return WAIT_SECONDS
+
+    async def _wait_for_update(self, game: Game, timeout_seconds: float | None) -> dict[str, Any]:
         try:
-            async with asyncio.timeout(min(timeout_seconds, MAX_WAIT_SECONDS)):
+            async with asyncio.timeout(min(timeout_seconds or self._choose_wait(game), MAX_WAIT_SECONDS)):
                 # Another call may take the update first.
                 while (update := game.inbox.take()) is None:
                     await game.inbox.wait()
+                if any(event.get("event") == "game_over" for event in update.get("events", [])):
+                    update["your_calls"] = game.tally.describe()
+                    logger.info("Calls in this match: %s", update["your_calls"])
                 return update
         except TimeoutError:
+            game.tally.empty_waits += 1
             problem = game.problem
             return {"timed_out": True} | ({"problem": problem} if problem else {})
 

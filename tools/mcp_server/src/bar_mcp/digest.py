@@ -137,15 +137,39 @@ def group_attackers(attackers: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+# A building this near to where the LLM wanted it is there, as far as the LLM cares.
+SAME_PLACE = 32  # elmos
+
+
 def digest_order_results(result: Any, orders: list[dict[str, Any]]) -> Any:
-    """Counts the orders that all their units carry out, and lists the others with their position in the call."""
+    """Counts the orders that all their units carry out, and lists the others with their position in the call.
+
+    `places` has where buildings go, for the orders whose buildings go elsewhere than they asked.
+    """
     results = result.get("results") if isinstance(result, dict) else None
     if not isinstance(results, list) or len(results) != len(orders):
         return result
-    others = []
+    others, places = [], {}
     for number, (order, outcome) in enumerate(zip(orders, results, strict=True), 1):
+        outcome = dict(outcome)
+        built = outcome.pop("places", None)
+        if built and not is_as_asked(order, built):
+            places[str(number)] = built
         units = len(set(order["unit_ids"])) if "unit_ids" in order else outcome.get("units")
         if outcome != {"ok": True, "units": units}:
             others.append({"order": number} | outcome)
     digest = {key: value for key, value in result.items() if key != "results"} | {"done": len(results) - len(others)}
-    return digest | {"others": others} if others else digest
+    return digest | ({"places": places} if places else {}) | ({"others": others} if others else {})
+
+
+def is_as_asked(order: dict[str, Any], places: list[list[float]]) -> bool:
+    x, z = places[0]
+    return (
+        order.get("count", 1) == 1 and abs(x - order["x"]) <= SAME_PLACE and abs(z - order["z"]) <= SAME_PLACE
+    )
+
+
+def has_failed_orders(digest: Any) -> bool:
+    """Whether the LLM should look at the result of its orders before it waits."""
+    others = digest.get("others", []) if isinstance(digest, dict) else []
+    return any(other.get("ok") is False for other in others)

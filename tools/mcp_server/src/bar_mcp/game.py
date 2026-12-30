@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from bar_mcp.digest import digest_update
+from bar_mcp.tally import Tally
 
 logger = logging.getLogger(__name__)
 
@@ -177,6 +178,8 @@ class Game:
         # Lets the player pick this session in the lobby, and the match recognise it.
         self.client_key = client_key or secrets.token_hex(8)
         self.own_team = own_team
+        self.tally = Tally()  # of this match
+        self._tallied_game: Any = None
         self.inbox = Inbox()
         self._problem: str | None = NO_GAME
         self._writer: asyncio.StreamWriter | None = None
@@ -306,6 +309,9 @@ class Game:
             return
         game_id = self._welcome.get("game_id")
         logger.info("Playing team %s", team_id)
+        if game_id != self._tallied_game:
+            self._tallied_game = game_id
+            self.tally = Tally()
         self._previous = {"game_id": game_id, "team_id": team_id}
         self.inbox.set_seat(
             Seat(

@@ -39,6 +39,7 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 | `order_message.lua` | An order on its way from unsynced to synced code |
 | `game_speed.lua` | `set_game_speed`, which the widget runs itself |
 | `unit_kinds.lua` | Sorts unit types into kinds, and tells which need orders |
+| `build_places.lua` | Finds the nearest legal place for a building |
 | `build_sites.lua` | Where buildings are queued, so that new ones do not cancel them |
 | `enemy_memory.lua` | The enemy buildings that a team saw and cannot see now |
 | `codes.lua` | The codes with which clients join |
@@ -181,7 +182,7 @@ there were others.
 
 The server shortens updates for the LLM: see its [README](../../tools/mcp_server/README.md#updates).
 
-Defaults: `interval_seconds` 30, `min_gap_seconds` 10, `wake_on` `game_start`, `game_over`, `under_attack`,
+Defaults: `interval_seconds` 60, `min_gap_seconds` 20, `wake_on` `game_start`, `game_over`, `under_attack`,
 `unit_idle`, `unit_destroyed`, `factory_blocked`, `standing_order_ended`, `group_empty`. An `under_attack` that hit only unarmed buildings and economy wakes from
 its third hit on.
 
@@ -233,7 +234,7 @@ estimates without a source.
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `give_orders` | `orders`, a list of up to 100 | `results`, one per order in the same sequence: `ok`, `units` (count), `error`, `skipped`, the IDs that are dead or not the team's, and `retreating`, how many of a `group` were left out |
+| `give_orders` | `orders`, a list of up to 100 | `results`, one per order in the same sequence: `ok`, `units` (count), `error`, `skipped`, the IDs that are dead or not the team's, `retreating`, how many of a `group` were left out, and `places` of a `build` order, the `[x, z]` of each building |
 | `set_group` | `group`, `add`, `remove`, `join_from`, `join_kind`, `retreat`, `attack_when_gathered`, `defend`, `rebuild`, `claim_metal`, `cancel`, `disband` | The group, as [below](#groups-and-standing-orders), and `skipped` for the IDs in `add` that are dead or not the team's |
 | `set_updates` | `interval_seconds` (5 to 600), `min_gap_seconds` (1 to 120), `wake_on` (event names); each optional | The settings now in force |
 | `set_game_speed` | `speed` (0.1 to 20), `paused` (boolean); each optional | `requested`, the params as applied. Refused while more than one client has a team, or the client plays another team than the local player's while that player is in the game |
@@ -241,8 +242,7 @@ estimates without a source.
 An order is `{"unit_ids": [..], "command": "..", "queue": false}` plus the fields its command needs. `group`, a name,
 can stand in place of `unit_ids`. `queue: true`
 appends to the queue; otherwise the order replaces it. As in the game, queueing an order the unit already has cancels
-that order. A building that would overlap one queued for the same unit is refused, because it would cancel it. Units that are dead or not the team's are skipped, and the
-order fails only when no other is left.
+that order. Units that are dead or not the team's are skipped, and the order fails only when no other is left.
 
 | `command` | Fields |
 | --- | --- |
@@ -253,7 +253,7 @@ order fails only when no other is left.
 | `reclaim` | `target_id`, `feature_id`, or `x`, `z`, `radius` |
 | `resurrect` | `feature_id`, or `x`, `z`, `radius` |
 | `unload` | `x`, `z`, `radius` (default 100) |
-| `build` | `name`, `x`, `z`, `facing` (default 0) |
+| `build` | `name`, `x`, `z`, `facing` (default 0), `count` (default 1, max 20), `radius` (default 600, max 2000). Each building goes to the nearest legal place within `radius`, as `find_build_position` gives it. With `count` the units build one after another, and fewer when no more fit |
 | `produce` | `name`, `count` (default 1, max 100), `first` (default false): factories. Appended, or with `first` put behind the unit under construction and made once |
 | `dgun` | `target_id`, or `x`, `z` |
 | `stop` | A factory clears its production queue, and finishes the unit under construction |

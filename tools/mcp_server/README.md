@@ -134,11 +134,23 @@ Events of one type within 1000 elmos become one, with `units` in place of the si
 
 | Mode | How the LLM gets updates | Works in |
 | --- | --- | --- |
-| Default | It calls `wait_for_update`, which returns when there is an update, or after `timeout_seconds` (default 50, at most 120) | Any MCP client |
+| Default | It calls `wait_for_update`, which returns when there is an update, or after `timeout_seconds` (at most 120) | Any MCP client |
 | `--channel` | The server pushes them into the session, and `wait_for_update` is left out | Claude Code |
 
-Some clients cut a tool call off sooner than 50 seconds. If `wait_for_update` fails there, ask the LLM to pass a lower
-`timeout_seconds`.
+A wait lasts 110 seconds unless the LLM gives another time. With `--chats` it lasts 30 seconds until the chat has a team,
+and while several chats play, because Claude Desktop may make them wait for each other. Some clients cut a tool call off
+sooner. If `wait_for_update` fails there, ask the LLM to pass a lower `timeout_seconds`.
+
+### Fewer steps
+
+Each step of an LLM costs about as much as its whole context, so a match gets cheaper with fewer of them:
+
+- `give_orders` and `set_group` with `then_wait` return the next update under `update`, as `wait_for_update` would. They
+  return at once when an order failed. Channel mode has no `then_wait`.
+- A `build` order finds the nearest legal place itself, for up to 20 buildings. The result has `places`, by the order's
+  number, when there are several or when one went more than 32 elmos from where it was asked.
+- The update with `game_over` has `your_calls`: how often the LLM called each tool, how many waits brought no news, and
+  about how many `steps` it took. Calls made side by side count as one step. The server also logs it.
 
 ### Channel mode
 
@@ -166,6 +178,7 @@ The tests run the server between an MCP client and a simulated game on a socket.
 | --- | --- |
 | `src/bar_mcp/game.py` | The connection to the game, the team it gives, requests, and merging of updates |
 | `src/bar_mcp/digest.py` | What shortens updates and the results of orders |
+| `src/bar_mcp/tally.py` | What counts the LLM's calls and steps |
 | `src/bar_mcp/tools.py` | The tools' descriptions and parameters |
 | `src/bar_mcp/chats.py` | The server for `--chats`: a player for each chat |
 | `src/bar_mcp/lobby.py` | The installer of the lobby add-on |

@@ -1,13 +1,16 @@
 -- The methods that command units. Every order is checked here, because the engine drops a bad one without a word.
 -- Runs in the gadget's unsynced half, as the team that gives the orders.
 
+local BuildPlaces = require("modules/mcp_bridge/build_places")
 local BuildSites = require("modules/mcp_bridge/build_sites")
 local OrderMessage = require("modules/mcp_bridge/order_message")
 
 local MAX_ORDERS = 100
 local MAX_PRODUCE = 100
+local MAX_BUILD = 20
+local MAX_BUILD_RADIUS = 2000
+local DEFAULT_BUILD_RADIUS = 600
 local DEFAULT_UNLOAD_RADIUS = 100
-local BLOCKED = 0 -- Spring.TestBuildOrder
 
 -- What the engine adds to a factory queue for each modifier
 local PRODUCE_STEPS = {
@@ -258,44 +261,46 @@ local function readMakers(order, unitIDs, wantFactory)
 	return unitDef.id, makers
 end
 
+---Puts each building on the nearest legal place, because the LLM cannot see what is in the way.
 ---@return integer? unitCount
----@return string? err
+---@return string|integer[][] placesOrErr where the buildings go, or why there are none
 local function giveBuild(teamID, order, unitIDs)
 	local unitDefID, makers = readMakers(order, unitIDs, false)
 	if not unitDefID then
 		return nil, makers --[[@as string]]
 	end
-	local position, err = readPosition(order)
-	if not position then
-		return nil, err
+	local area, err = readArea(order, DEFAULT_BUILD_RADIUS)
+	if not area then
+		return nil, err --[[@as string]]
 	end
-	local facing = order.facing or 0
+	local facing, count = order.facing or 0, order.count or 1
 	if not isInteger(facing) or facing < 0 or facing > 3 then
 		return nil, "facing must be 0, 1, 2 or 3"
+	elseif not isInteger(count) or count < 1 or count > MAX_BUILD then
+		return nil, "count must be a whole number from 1 to " .. MAX_BUILD
 	end
-	local x, y, z = Spring.Pos2BuildPos(unitDefID, position[1], position[2], position[3], facing)
-	if Spring.TestBuildOrder(unitDefID, x, y, z, facing) == BLOCKED then
-		return nil, string.format("%s cannot be built there; find_build_position gives a legal position", order.name)
-	end
-	local site = { defID = unitDefID, x = x, z = z, facing = facing }
-	if order.queue then
-		local queued = BuildSites.FindOverlap(BuildSites.GetQueued(makers), site)
-		if queued then
-			return nil,
-				string.format(
-					"%s would overlap the %s already queued at %d, %d; find_build_position avoids queued buildings",
-					order.name,
-					UnitDefs[queued.defID].name,
-					queued.x,
-					queued.z
-				)
+	local around = { x = area[1], z = area[3], radius = math.min(area[4], MAX_BUILD_RADIUS) }
+
+	local places = {}
+	for i = 1, count do
+		local isReplacing = i == 1 and not order.queue
+		local position, placeErr = BuildPlaces.Find(teamID, unitDefID, around, facing, isReplacing and makers or nil)
+		if not position then
+			if i == 1 then
+				return nil, placeErr --[[@as string]]
+			end
+			break
 		end
-	else
-		BuildSites.Forget(makers)
+		if isReplacing then
+			BuildSites.Forget(makers)
+		end
+		local x, z = position.x, position.z
+		BuildSites.Remember(makers, { defID = unitDefID, x = x, z = z, facing = facing })
+		local params = { x, Spring.GetGroundHeight(x, z), z, facing }
+		send(teamID, makers, -unitDefID, params, isReplacing and {} or { "shift" })
+		places[i] = { x, z }
 	end
-	BuildSites.Remember(makers, site)
-	send(teamID, makers, -unitDefID, { x, y, z, facing }, order.queue and { "shift" } or {})
-	return #makers
+	return #makers, places
 end
 
 ---@param isWaiting boolean
@@ -367,7 +372,7 @@ local function giveStop(teamID, unitIDs)
 end
 
 ---@return integer? unitCount
----@return string? err
+---@return string|integer[][]|nil placesOrErr where a build order puts its buildings, or why the order is bad
 local function giveToUnits(teamID, order, unitIDs)
 	if order.command == "stop" then
 		return giveStop(teamID, unitIDs)
@@ -416,14 +421,15 @@ local function giveOrder(teamID, order, groups)
 			return { ok = false, error = skipped }
 		end
 	end
-	local unitCount, err = giveToUnits(teamID, order, unitIDs)
+	local unitCount, placesOrErr = giveToUnits(teamID, order, unitIDs)
 	if unitCount and not (COMMANDS[order.command] or {}).isState then
 		groups:onDirectOrder(unitIDs)
 	end
 	return {
 		ok = unitCount ~= nil,
 		units = unitCount,
-		error = err,
+		error = not unitCount and placesOrErr or nil,
+		places = unitCount and placesOrErr or nil,
 		skipped = skipped and skipped[1] and skipped or nil,
 		retreating = retreating and retreating > 0 and retreating or nil,
 	}

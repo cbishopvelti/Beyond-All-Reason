@@ -209,6 +209,7 @@ def test_updates_merge_while_the_llm_is_busy():
                 "summary": {"time": 2},
                 "events": [{"event": "unit_idle"}, {"event": "unit_finished"}, {"event": "game_over"}],
                 "dropped_events": 3,
+                "your_calls": {"steps": 1, "waits_without_news": 0, "calls": {"get_map": 1, "wait_for_update": 1}},
             }
             assert (await call(client, "wait_for_update", timeout_seconds=0.05))["timed_out"]
 
@@ -499,5 +500,49 @@ def test_the_channel_tells_of_a_new_team():
             pushed = await outbox.next()
             assert pushed["meta"] == {"reason": "seat"}
             assert json.loads(pushed["content"]) == {"seat": told(2)}
+
+    asyncio.run(scenario())
+
+
+ORDER = {"unit_ids": [5], "command": "move", "x": 1, "z": 2}
+
+
+async def give_and_wait(client, player, *results, **update_fields):
+    """What the LLM gets for orders with `then_wait`, with an update that comes after them."""
+
+    async def play():
+        request = await player.answer(ok=True, result={"results": list(results)})
+        await player.send(update("unit_idle", **update_fields))
+        return request
+
+    return await asyncio.gather(call(client, "give_orders", orders=[ORDER] * len(results), then_wait=True), play())
+
+
+def test_orders_and_the_wait_after_them_take_one_call():
+    async def scenario():
+        async with match() as (_, player, client):
+            result, request = await give_and_wait(client, player, {"ok": True, "units": 1}, time=3)
+            assert request["params"] == {"orders": [ORDER]}
+            assert result["done"] == 1 and result["update"]["summary"] == {"time": 3}
+
+            failed = {"ok": False, "error": "Off the map"}
+            result, _ = await give_and_wait(client, player, {"ok": True, "units": 1}, failed, time=4)
+            assert result == {"done": 1, "others": [{"order": 2, **failed}]}
+            assert (await call(client, "wait_for_update"))["changes"] == {"time": 4}
+
+    asyncio.run(scenario())
+
+
+def test_the_llm_hears_at_the_end_what_its_match_took():
+    async def scenario():
+        async with match() as (_, player, client):
+            await call(client, "wait_for_update", timeout_seconds=0.01)
+            await asyncio.gather(call(client, "get_map"), player.answer(ok=True, result={}))
+            await player.send(update("game_over"))
+            assert (await call(client, "wait_for_update"))["your_calls"] == {
+                "steps": 1,
+                "waits_without_news": 1,
+                "calls": {"wait_for_update": 2, "get_map": 1},
+            }
 
     asyncio.run(scenario())

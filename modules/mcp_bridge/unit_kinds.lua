@@ -77,8 +77,15 @@ local function getDamagePerSecond(unitDef)
 	return total
 end
 
+---@param unitDef UnitDef
+---@return integer
+local function getTechLevel(unitDef)
+	return tonumber(unitDef.customParams.techlevel) or 1
+end
+
 return {
 	GetKind = getKind,
+	GetTechLevel = getTechLevel,
 	NeedsOrders = needsOrders,
 	GetDamagePerSecond = getDamagePerSecond,
 	IsGun = isGun,

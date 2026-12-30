@@ -37,13 +37,14 @@ describe("MCP bridge orders", function()
 	local given ---@type table[]
 	local units ---@type table<integer, { team: integer, def: integer }>
 	local blocked, frame, isBuilding ---@type boolean, integer, boolean
+	local freeFrom ---@type integer nothing can be built west of it
 	local groups ---@type table
 	local directlyOrdered ---@type integer[]
 	local queue ---@type table[] what the simulation holds for every unit
 
 	before_each(function()
 		given, blocked, frame, queue, isBuilding = {}, false, 100, {}, false
-		directlyOrdered = {}
+		directlyOrdered, freeFrom = {}, 0
 		groups = {
 			getOrderable = function(_, name)
 				if name == "army" then
@@ -65,11 +66,39 @@ describe("MCP bridge orders", function()
 			CMD = CMD,
 			GameCMD = { WANT_CLOAK = WANT_CLOAK, STOP_PRODUCTION = STOP_PRODUCTION },
 			BAR = { Utilities = { GetFootprintSize = BuildFunctions.GetFootprintSize } },
-			Game = { gameSpeed = 30, maxUnits = MAX_UNITS, mapSizeX = 4096, mapSizeZ = 2048 },
+			Game = {
+				gameSpeed = 30,
+				maxUnits = MAX_UNITS,
+				mapSizeX = 4096,
+				mapSizeZ = 2048,
+				squareSize = 8,
+				footprintScale = 2,
+			},
+			Script = {
+				LuaUI = {
+					McpGetSpots = function()
+						return { metal = {}, geo = {} }
+					end,
+				},
+			},
+			includes = {
+				["modules/mcp_bridge/unit_kinds.lua"] = {
+					GetKind = function(unitDefID)
+						return unitDefID == BUILDER and "builder" or "building"
+					end,
+				},
+			},
 			UnitDefs = {
 				[BUILDER] = { buildOptions = { SOLAR } },
 				[FACTORY] = { buildOptions = { TANK }, isFactory = true },
-				[SOLAR] = { name = "armsolar", buildOptions = {}, xsize = 4, zsize = 4 },
+				[SOLAR] = {
+					name = "armsolar",
+					buildOptions = {},
+					xsize = 4,
+					zsize = 4,
+					extractsMetal = 0,
+					customParams = {},
+				},
 				[TANK] = { buildOptions = {} },
 			},
 			UnitDefNames = { armsolar = { id = SOLAR }, armstump = { id = TANK } },
@@ -79,6 +108,9 @@ describe("MCP bridge orders", function()
 				end,
 				GetUnitTeam = function(unitID)
 					return units[unitID] and units[unitID].team
+				end,
+				GetTeamUnits = function()
+					return { 11, 12, 13 }
 				end,
 				GetUnitDefID = function(unitID)
 					return units[unitID].def
@@ -110,8 +142,8 @@ describe("MCP bridge orders", function()
 				Pos2BuildPos = function(_, x, y, z)
 					return x - x % 16, y, z - z % 16
 				end,
-				TestBuildOrder = function()
-					return blocked and 0 or 2
+				TestBuildOrder = function(_, x)
+					return (blocked or x < freeFrom) and 0 or 2
 				end,
 				SendLuaRulesMsg = function(message)
 					local order = assert(OrderMessage.Decode(message))
@@ -197,50 +229,78 @@ describe("MCP bridge orders", function()
 
 	it("gives a build order to the units that can carry it out, on the build grid", function()
 		local result =
-			give({ unit_ids = { 11, 13 }, command = "build", name = "armsolar", x = 105, z = 205, facing = 2 })
-		assert.same({ ok = true, units = 1 }, result)
-		assert.same({ { 11 }, -SOLAR, { 96, 50, 192, 2 }, {} }, given[1])
+			give({ unit_ids = { 11, 13 }, command = "build", name = "armsolar", x = 112, z = 208, facing = 2 })
+		assert.same({ ok = true, units = 1, places = { { 112, 208 } } }, result)
+		assert.same({ { 11 }, -SOLAR, { 112, 50, 208, 2 }, {} }, given[1])
 	end)
 
-	it("refuses to build where the site is blocked", function()
-		blocked = true
-		local result = give({ unit_ids = { 11 }, command = "build", name = "armsolar", x = 105, z = 205 })
+	it("builds on the nearest legal place, within the radius", function()
+		freeFrom = 200
+		local order = { unit_ids = { 11 }, command = "build", name = "armsolar", x = 160, z = 160 }
+		assert.same({ { 208, 160 } }, give(order).places)
+		order.radius = 30
+		local result = give(order)
 		assert.is_false(result.ok)
-		assert.is_truthy(result.error:find("find_build_position", 1, true))
-		assert.same({}, given)
+		assert.is_string(result.error)
+		assert.is_nil(result.places)
+		assert.equal(1, #given)
+	end)
+
+	it("puts several buildings side by side, and replaces the queue only with the first", function()
+		local result =
+			give({ unit_ids = { 11 }, command = "build", name = "armsolar", x = 160, z = 160, count = 3, radius = 40 })
+		assert.equal(3, #result.places)
+		assert.same({}, given[1][4])
+		assert.same({ "shift" }, given[2][4])
+		for i, place in ipairs(result.places) do
+			for other = i + 1, 3 do
+				local distance =
+					math.max(math.abs(place[1] - result.places[other][1]), math.abs(place[2] - result.places[other][2]))
+				assert.is_true(distance >= 32)
+			end
+		end
+	end)
+
+	it("builds as many as fit", function()
+		local result =
+			give({ unit_ids = { 11 }, command = "build", name = "armsolar", x = 160, z = 160, count = 20, radius = 40 })
+		assert.is_true(result.ok)
+		assert.equal(#given, #result.places)
+		assert.is_true(#given > 1 and #given < 20)
 	end)
 
 	describe("queueing buildings", function()
+		---@return boolean isThere whether the building goes exactly where it was wanted
 		local function build(x, queued)
-			return give({ unit_ids = { 11 }, command = "build", name = "armsolar", x = x, z = 160, queue = queued })
+			local result =
+				give({ unit_ids = { 11 }, command = "build", name = "armsolar", x = x, z = 160, queue = queued })
+			return result.places[1][1] == x and result.places[1][2] == 160
 		end
 
-		it("refuses one that overlaps a building in the queue", function()
+		it("keeps clear of a building in the queue", function()
 			queue = { { id = -SOLAR, params = { 160, 50, 160, 0 } } }
-			assert.is_false(build(176, true).ok)
-			assert.is_true(build(192, true).ok)
-			assert.equal(1, #given)
+			assert.is_false(build(176, true))
+			assert.is_true(build(320, true))
 		end)
 
 		it("remembers an order that the queue does not show yet, for a moment", function()
 			build(160, false)
-			assert.is_false(build(160, true).ok)
+			assert.is_false(build(160, true))
 			frame = frame + 300
-			assert.is_true(build(160, true).ok)
+			assert.is_true(build(160, true))
 		end)
 
-		it("accepts a building again when the order replaces the queue that holds it", function()
+		it("accepts a place again when the order replaces the queue that holds it", function()
 			queue = { { id = -SOLAR, params = { 320, 50, 160, 0 } } }
-			assert.is_true(build(160, false).ok)
-			assert.is_true(build(320, true).ok)
-			frame = frame + 300
-			assert.is_false(build(320, true).ok)
+			assert.is_true(build(320, false))
+			assert.is_false(build(320, true))
+			assert.is_true(build(480, true))
 		end)
 
 		it("forgets what a later order replaced", function()
 			build(160, false)
 			give({ unit_ids = { 11 }, command = "stop" })
-			assert.is_true(build(160, true).ok)
+			assert.is_true(build(160, true))
 		end)
 	end)
 
@@ -270,6 +330,7 @@ describe("MCP bridge orders", function()
 			{ unit_ids = { 13 }, command = "repeat" },
 			{ unit_ids = { 13 }, command = "build", name = "armsolar", x = 1, z = 1 },
 			{ unit_ids = { 11 }, command = "build", name = "nothing", x = 1, z = 1 },
+			{ unit_ids = { 11 }, command = "build", name = "armsolar", x = 1, z = 1, count = 21 },
 			{ unit_ids = { 11 }, command = "produce", name = "armsolar" },
 			{ unit_ids = { 12 }, command = "produce", name = "armstump", count = 101 },
 			"stop",
