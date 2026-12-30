@@ -1,0 +1,316 @@
+local gadget = gadget ---@type Gadget
+
+function gadget:GetInfo()
+	return {
+		name = "MCP Bridge",
+		desc = "Shows MCP clients the game as their team sees it, and gives their orders",
+		author = "Chris",
+		date = "December 2026",
+		license = "GNU GPL, v2 or later",
+		layer = 0,
+		enabled = true,
+	}
+end
+
+local OrderMessage = require("modules/mcp_bridge/order_message")
+local Teams = require("modules/mcp_bridge/teams")
+
+if gadgetHandler:IsSyncedCode() then
+	function gadget:RecvLuaMsg(message, playerID)
+		local order = OrderMessage.Decode(message)
+		if not order then
+			return false
+		end
+		if Teams.MayPlay(playerID, order.teamID) then
+			local unitIDs = {}
+			for _, unitID in ipairs(order.unitIDs) do
+				if Spring.GetUnitTeam(unitID) == order.teamID then
+					unitIDs[#unitIDs + 1] = unitID
+				end
+			end
+			if unitIDs[1] then
+				Spring.GiveOrderToUnitArray(unitIDs, order.commandID, order.params, order.options)
+			end
+		end
+		return true
+	end
+	return
+end
+
+local Orders = require("modules/mcp_bridge/orders")
+local Queries = require("modules/mcp_bridge/queries")
+local UnitIdleStates = require("modules/unit_idle_states")
+local UnitKinds = require("modules/mcp_bridge/unit_kinds")
+local Updates = require("modules/mcp_bridge/updates")
+
+local GAME_SPEED = Game.gameSpeed
+local GAIA_TEAM_ID = Spring.GetGaiaTeamID()
+local RESOURCES = { "metal", "energy" }
+
+-- In force only while a client has a team, because most games have none.
+local EVENT_CALLINS = {
+	"GameFrame",
+	"GameStart",
+	"GameOver",
+	"TeamDied",
+	"UnitFinished",
+	"UnitDestroyed",
+	"UnitDamaged",
+	"UnitEnteredLos",
+}
+
+---@class McpTeamView
+---@field seat McpSeat
+---@field allyTeamID AllyteamID
+---@field access table what CallAsTeam grants
+---@field updates McpUpdates
+---@field wasIdle table<UnitID, boolean>
+---@field isGameOverSent boolean
+
+local views = {} ---@type table<TeamID, McpTeamView>
+local isRecording = false
+
+local workerDefIDs = {} ---@type UnitDefID[] builders and factories
+for unitDefID in pairs(UnitDefs) do
+	if UnitKinds.NeedsOrders(unitDefID) then
+		workerDefIDs[#workerDefIDs + 1] = unitDefID
+	end
+end
+
+local function isIdle(unitID)
+	local unitDefID = Spring.GetUnitDefID(unitID)
+	return unitDefID ~= nil and not Spring.GetUnitIsDead(unitID) and UnitIdleStates.IsIdle(unitID, unitDefID)
+end
+
+---@param seat McpSeat
+---@return McpTeamView
+local function newView(seat)
+	local teamID = seat.teamID
+	local updates = Updates.new({
+		getSummary = function()
+			return Queries.get_summary(teamID, {})
+		end,
+		isIdle = isIdle,
+		send = function(message)
+			Script.LuaUI.McpDeliver(seat.clientID, message, seat.seatID)
+		end,
+	})
+	updates:restart(Spring.GetGameFrame())
+	return {
+		seat = seat,
+		allyTeamID = Spring.GetTeamAllyTeamID(teamID),
+		access = { ctrl = teamID, read = teamID, select = teamID },
+		updates = updates,
+		wasIdle = {},
+		isGameOverSent = false,
+	}
+end
+
+---@param seats McpSeat[]
+local function followSeats(seats)
+	local current = {}
+	for _, seat in ipairs(seats) do
+		local view = views[seat.teamID]
+		if view and view.seat.seatID == seat.seatID then
+			current[seat.teamID] = view
+		elseif Teams.MayPlay(Spring.GetLocalPlayerID(), seat.teamID) then
+			current[seat.teamID] = newView(seat)
+		end
+	end
+	views = current
+
+	local shouldRecord = next(views) ~= nil
+	if shouldRecord ~= isRecording then
+		isRecording = shouldRecord
+		for _, name in ipairs(EVENT_CALLINS) do
+			if shouldRecord then
+				gadgetHandler:UpdateCallIn(name)
+			else
+				gadgetHandler:RemoveCallIn(name)
+			end
+		end
+	end
+end
+
+local methods = {} ---@type table<string, fun(teamID: TeamID, params: table): table?, string?>
+for _, source in ipairs({ Queries, Orders }) do
+	for name, method in pairs(source) do
+		methods[name] = method
+	end
+end
+
+function methods.set_updates(teamID, params)
+	return views[teamID].updates:configure(params)
+end
+
+---@class McpRequest
+---@field clientID integer
+---@field teamID TeamID
+---@field id integer
+---@field method string
+---@field params table
+
+---@param request McpRequest
+local function answer(request)
+	local response = { type = "response", id = request.id, ok = false }
+	local view, method = views[request.teamID], methods[request.method]
+	if not view then
+		response.error = "You may not play this team"
+	elseif not method then
+		response.error = "Unknown method: " .. request.method
+	else
+		local ran, result, err = pcall(CallAsTeam, view.access, method, request.teamID, request.params)
+		if not ran then
+			Spring.Log(gadget:GetInfo().name, LOG.ERROR, request.method .. ": " .. tostring(result))
+			response.error = "The game failed to run " .. request.method .. "; see its infolog.txt"
+		elseif result == nil then
+			response.error = err or "No result"
+		else
+			response.ok = true
+			response.result = result
+		end
+	end
+	Script.LuaUI.McpDeliver(request.clientID, response)
+end
+
+---To be called as the view's team, so that an enemy looks as it does to that team.
+---@param view McpTeamView
+---@param name string
+---@param unitID UnitID
+local function recordUnit(view, name, unitID)
+	local unitDefID = Spring.GetUnitDefID(unitID)
+	local x, _, z = Spring.GetUnitPosition(unitID)
+	if unitDefID and x then
+		view.updates:record({
+			event = name,
+			unit_id = unitID,
+			name = UnitDefs[unitDefID].name,
+			x = math.floor(x),
+			z = math.floor(z),
+		}, Spring.GetGameFrame())
+	end
+end
+
+local function recordUnitAs(view, name, unitID)
+	CallAsTeam(view.access, recordUnit, view, name, unitID)
+end
+
+-- The engine leaves out many idle units, such as finished factories and new builders.
+---@param view McpTeamView
+local function recordNewlyIdle(view)
+	local idle = {}
+	for _, unitID in ipairs(Spring.GetTeamUnitsByDefs(view.seat.teamID, workerDefIDs)) do
+		if isIdle(unitID) then
+			idle[unitID] = true
+			if not view.wasIdle[unitID] then
+				recordUnit(view, "unit_idle", unitID)
+			end
+		end
+	end
+	view.wasIdle = idle
+end
+
+---@param view McpTeamView
+---@param frame integer
+local function follow(view, frame)
+	for _, resource in ipairs(RESOURCES) do
+		local current, storage = Spring.GetTeamResources(view.seat.teamID, resource)
+		if current and storage then
+			view.updates:checkResource(resource, current, storage, frame)
+		end
+	end
+	recordNewlyIdle(view)
+	view.updates:tick(frame)
+end
+
+---@param view McpTeamView
+---@param won boolean
+local function sendGameOver(view, won)
+	if not view.isGameOverSent then
+		view.isGameOverSent = true
+		local frame = Spring.GetGameFrame()
+		view.updates:record({ event = "game_over", won = won }, frame)
+		CallAsTeam(view.access, view.updates.send, view.updates, "event", frame)
+	end
+end
+
+local function isEnemy(view, teamID)
+	return teamID ~= GAIA_TEAM_ID and not Spring.AreTeamsAllied(teamID, view.seat.teamID)
+end
+
+function gadget:Initialize()
+	for _, name in ipairs(EVENT_CALLINS) do
+		gadgetHandler:RemoveCallIn(name)
+	end
+end
+
+function gadget:Update()
+	-- the widget comes and goes; without it nobody has a seat
+	if not Script.LuaUI("McpTake") then
+		if isRecording then
+			followSeats({})
+		end
+		return
+	end
+	local seats, requests = Script.LuaUI.McpTake()
+	followSeats(seats)
+	for _, request in ipairs(requests) do
+		answer(request)
+	end
+end
+
+function gadget:GameFrame(frame)
+	if frame % GAME_SPEED == 0 then
+		for _, view in pairs(views) do
+			CallAsTeam(view.access, follow, view, frame)
+		end
+	end
+end
+
+function gadget:GameStart()
+	for _, view in pairs(views) do
+		view.updates:record({ event = "game_start" }, Spring.GetGameFrame())
+	end
+end
+
+function gadget:GameOver(winningAllyTeams)
+	for _, view in pairs(views) do
+		sendGameOver(view, table.contains(winningAllyTeams, view.allyTeamID))
+	end
+end
+
+function gadget:TeamDied(teamID)
+	if views[teamID] then
+		sendGameOver(views[teamID], false)
+	end
+end
+
+function gadget:UnitFinished(unitID, _, unitTeam)
+	if views[unitTeam] then
+		recordUnitAs(views[unitTeam], "unit_finished", unitID)
+	end
+end
+
+function gadget:UnitDestroyed(unitID, _, unitTeam)
+	for teamID, view in pairs(views) do
+		if teamID == unitTeam then
+			recordUnitAs(view, "unit_destroyed", unitID)
+		elseif isEnemy(view, unitTeam) and Spring.IsUnitInLos(unitID, view.allyTeamID) then
+			recordUnitAs(view, "enemy_destroyed", unitID)
+		end
+	end
+end
+
+function gadget:UnitDamaged(unitID, _, unitTeam)
+	if views[unitTeam] then
+		recordUnitAs(views[unitTeam], "under_attack", unitID)
+	end
+end
+
+function gadget:UnitEnteredLos(unitID, unitTeam, allyTeamID)
+	for _, view in pairs(views) do
+		if view.allyTeamID == allyTeamID and isEnemy(view, unitTeam) then
+			recordUnitAs(view, "enemy_spotted", unitID)
+		end
+	end
+end

@@ -3,7 +3,7 @@ local widget = widget ---@type Widget
 function widget:GetInfo()
 	return {
 		name = "MCP Bridge",
-		desc = "Lets an MCP server on this computer play your team, in games without other players",
+		desc = "Lets AIs on this computer play teams over MCP, in games without other players",
 		author = "Chris",
 		date = "December 2026",
 		license = "GNU GPL, v2 or later",
@@ -12,265 +12,398 @@ function widget:GetInfo()
 	}
 end
 
-local Connection = require("modules/mcp_bridge/connection")
-local Orders = require("modules/mcp_bridge/orders")
-local Queries = require("modules/mcp_bridge/queries")
-local UnitIdleStates = require("modules/unit_idle_states")
-local UnitKinds = require("modules/mcp_bridge/unit_kinds")
-local Updates = require("modules/mcp_bridge/updates")
+local GameSpeed = require("modules/mcp_bridge/game_speed")
+local Listener = require("modules/mcp_bridge/listener")
+local Seats = require("modules/mcp_bridge/seats")
+local Teams = require("modules/mcp_bridge/teams")
 
-local PROTOCOL = 1
+local PROTOCOL = 2
 local DEFAULT_PORT = 51235
-local GAME_SPEED = Game.gameSpeed
+local REFUSAL_CHECK_SECONDS = 1
+local MAX_NAME_LENGTH = 40
+local DEFAULT_CLIENT_NAME = "MCP client"
 
-local connection ---@type McpConnection
-local updates ---@type McpUpdates
-local welcomed = false
+local NO_TEAM_FREE = "No team is free."
+local TEAM_TAKEN = "The player took your team away."
+
+---@class McpClient
+---@field clientID integer
+---@field name string unique among the clients
+---@field isSettled boolean whether it was told its first seat
+
+local listener ---@type McpListener
+local seats ---@type McpSeats
+local clients = {} ---@type table<integer, McpClient>
+local requests = {} ---@type McpRequest[] what the gadget has yet to take
+local ownTeamID ---@type TeamID?
+local playableTeamIDs = {} ---@type TeamID[]
+local hasMcpTeams = false
+-- The engine has an ID for the match only once it starts, and clients may connect before that.
+local matchID = string.format("%x-%x", os.time(), math.random(0, 0xFFFFFF))
+local version = 0
 local refusalTimer = 0
-local gameOverSent = false
 
-local workerDefIDs = {} ---@type UnitDefID[] builders and factories
-local wasIdle = {} ---@type table<UnitID, boolean>
-local unitNames = {} ---@type table<UnitDefID, string>
-for unitDefID, unitDef in pairs(UnitDefs) do
-	unitNames[unitDefID] = unitDef.name
-	if UnitKinds.NeedsOrders(unitDefID) then
-		workerDefIDs[#workerDefIDs + 1] = unitDefID
-	end
+---@return string?
+local function getEngineMatchID()
+	return Game.gameID or Spring.GetGameRulesParam("GameID")
+end
+
+local function log(text)
+	Spring.Echo("[MCP Bridge] " .. text)
 end
 
 ---@return string? reason why this game may not be played over the bridge
 local function getRefusal()
 	if Spring.IsReplay() then
 		return "this is a replay"
-	end
-	if Spring.GetSpectatingState() then
-		return "you are spectating"
-	end
-	local localPlayerID = Spring.GetLocalPlayerID()
-	for _, playerID in ipairs(Spring.GetPlayerList()) do
-		local _, _, isSpectator = Spring.GetPlayerInfo(playerID, false)
-		if playerID ~= localPlayerID and not isSpectator then
-			return "another player is in this game"
-		end
+	elseif not Teams.IsOnlyHuman(Spring.GetLocalPlayerID()) then
+		return "another player is in this game"
 	end
 end
 
-local function send(message)
-	connection:send(Json.encode(message))
+---@param clientID integer
+---@param message table
+local function send(clientID, message)
+	listener:send(clientID, Json.encode(message))
 end
 
-local methods = {}
-for _, source in ipairs({ Queries, Orders }) do
-	for name, method in pairs(source) do
-		methods[name] = method
-	end
+--------------------------------------------------------------------------------
+-- Seats -----------------------------------------------------------------------
+
+---@param teamID TeamID
+---@return string
+local function getTeamName(teamID)
+	return Teams.GetName(teamID) or ("Team " .. teamID)
 end
 
-function methods.set_updates(params)
-	return updates:configure(params)
-end
-
-local function handleRequest(request)
-	local method = methods[request.method]
-	local response = { type = "response", id = request.id, ok = false }
-	if not method then
-		response.error = "Unknown method: " .. tostring(request.method)
+---@param clientID integer
+---@param seat McpSeat?
+local function onSeatChanged(clientID, seat)
+	version = version + 1
+	local client = clients[clientID]
+	if seat then
+		log(client.name .. " plays " .. getTeamName(seat.teamID))
+		local faction = Teams.GetFaction(seat.teamID)
+		send(clientID, {
+			type = "seat",
+			team_id = seat.teamID,
+			team_name = getTeamName(seat.teamID),
+			faction = faction ~= "random" and faction ~= "" and faction or nil,
+		})
 	else
-		local ran, result, err = pcall(method, request.params or {})
-		if not ran then
-			Spring.Log(widget:GetInfo().name, LOG.ERROR, request.method .. ": " .. tostring(result))
-			response.error = "The game failed to run " .. request.method .. "; see its infolog.txt"
-		elseif result == nil then
-			response.error = err or "No result"
-		else
-			response.ok = true
-			response.result = result
+		log(client.name .. " has no team")
+		send(clientID, { type = "seat", reason = client.isSettled and TEAM_TAKEN or NO_TEAM_FREE })
+	end
+	client.isSettled = true
+end
+
+local function findPlayableTeams()
+	for _, teamID in ipairs(Spring.GetTeamList()) do
+		if Teams.IsMcpTeam(teamID) then
+			playableTeamIDs[#playableTeamIDs + 1] = teamID
+			hasMcpTeams = true
 		end
 	end
-	send(response)
-end
-
-local function onLine(line)
-	local decoded, message = pcall(Json.decode, line)
-	if not decoded or type(message) ~= "table" then
-		Spring.Log(widget:GetInfo().name, LOG.WARNING, "Closing the connection: the server sent something unreadable")
-		connection:close()
-	elseif message.type == "welcome" then
-		welcomed = true
-		wasIdle = {}
-		updates:restart(Spring.GetGameFrame())
-		Spring.Echo("[MCP Bridge] connected")
-	elseif message.type == "rejected" then
-		Spring.Echo("[MCP Bridge] rejected: " .. tostring(message.reason))
-		connection:close()
-	elseif message.type == "request" and welcomed then
-		handleRequest(message)
+	if not Spring.GetSpectatingState() then
+		ownTeamID = Spring.GetLocalTeamID()
+		playableTeamIDs[#playableTeamIDs + 1] = ownTeamID
 	end
+	table.sort(playableTeamIDs)
 end
 
-local function onOpen()
-	send({
-		type = "hello",
-		protocol = PROTOCOL,
-		game = Game.gameName,
-		map = Game.mapName,
-		team_id = Spring.GetLocalTeamID(),
-		player = Spring.GetPlayerInfo(Spring.GetLocalPlayerID(), false),
-	})
-end
-
-local function onClose()
-	if welcomed then
-		Spring.Echo("[MCP Bridge] disconnected")
+---The teams for a new client, best first: the one it had, then those that still live. The player's own is left out where
+---there are teams for AIs, because the player means to play it.
+---@param previousTeamID TeamID?
+---@return TeamID[]
+local function getOffers(previousTeamID)
+	local offers = { previousTeamID }
+	for _, teamID in ipairs(playableTeamIDs) do
+		local _, _, isDead = Spring.GetTeamInfo(teamID, false)
+		if not isDead and not (hasMcpTeams and teamID == ownTeamID) then
+			offers[#offers + 1] = teamID
+		end
 	end
-	welcomed = false
+	return offers
 end
 
-local function isIdle(unitID)
-	local unitDefID = Spring.GetUnitDefID(unitID)
-	return unitDefID ~= nil and not Spring.GetUnitIsDead(unitID) and UnitIdleStates.IsIdle(unitID, unitDefID)
+--------------------------------------------------------------------------------
+-- Clients ---------------------------------------------------------------------
+
+---@param wanted string
+---@return string
+local function makeUniqueName(wanted)
+	-- the name goes on screen, where control characters change the colour
+	local base = wanted:gsub("[^\32-\126]", ""):sub(1, MAX_NAME_LENGTH):trim()
+	if base == "" then
+		base = DEFAULT_CLIENT_NAME
+	end
+	local isTaken = {}
+	for _, client in pairs(clients) do
+		isTaken[client.name] = true
+	end
+	local name, number = base, 1
+	while isTaken[name] do
+		number = number + 1
+		name = base .. " " .. number
+	end
+	return name
 end
 
----@param name string
----@param unitID UnitID
----@param unitDefID UnitDefID
-local function recordUnit(name, unitID, unitDefID)
-	if not welcomed then
+local function greet(clientID, hello)
+	if hello.type ~= "hello" or type(hello.name) ~= "string" or type(hello.protocol) ~= "number" then
+		listener:close(clientID)
+		return
+	elseif hello.protocol ~= PROTOCOL then
+		send(clientID, {
+			type = "rejected",
+			reason = string.format("this game speaks protocol %d, not %g", PROTOCOL, hello.protocol),
+		})
+		listener:close(clientID)
 		return
 	end
-	local x, _, z = Spring.GetUnitPosition(unitID)
-	if x then
-		updates:record({
-			event = name,
-			unit_id = unitID,
-			name = unitNames[unitDefID],
-			x = math.floor(x),
-			z = math.floor(z),
-		}, Spring.GetGameFrame())
+	clients[clientID] = { clientID = clientID, name = makeUniqueName(hello.name), isSettled = false }
+	version = version + 1
+	send(clientID, {
+		type = "welcome",
+		protocol = PROTOCOL,
+		game_id = matchID,
+		game = Game.gameName,
+		map = Game.mapName,
+	})
+	local previous = hello.previous
+	local isSameMatch = type(previous) == "table" and previous.game_id == matchID
+	seats:welcome(clientID, getOffers(isSameMatch and previous.team_id or nil))
+end
+
+---@param clientID integer
+---@return string? refusal
+local function getSpeedRefusal(clientID)
+	if #seats:list() > 1 then
+		return "Another AI plays in this game, so the speed is the player's to change"
+	elseif not Spring.GetSpectatingState() and seats:ofClient(clientID).teamID ~= ownTeamID then
+		return "The player plays in this game, so the speed is theirs to change"
 	end
 end
 
-local function sendGameOver(won)
-	if welcomed and not gameOverSent then
-		gameOverSent = true
-		local frame = Spring.GetGameFrame()
-		updates:record({ event = "game_over", won = won }, frame)
-		updates:send("event", frame)
+local function onRequest(clientID, request)
+	local response = { type = "response", id = request.id, ok = false }
+	local params = request.params or {}
+	local seat = seats:ofClient(clientID)
+	if not seat then
+		response.error = "You have no team"
+	elseif type(request.method) ~= "string" or type(params) ~= "table" then
+		response.error = "A request needs a method, and an object of params"
+	elseif request.method == "set_game_speed" then
+		response.error = getSpeedRefusal(clientID)
+		if not response.error then
+			response.result, response.error = GameSpeed.Set(params)
+			response.ok = response.result ~= nil
+		end
+	else
+		requests[#requests + 1] = {
+			clientID = clientID,
+			teamID = seat.teamID,
+			id = request.id,
+			method = request.method,
+			params = params,
+		}
+		return
+	end
+	send(clientID, response)
+end
+
+local function onLine(clientID, line)
+	local decoded, message = pcall(Json.decode, line)
+	if not decoded or type(message) ~= "table" then
+		listener:close(clientID)
+	elseif not clients[clientID] then
+		greet(clientID, message)
+	elseif message.type == "request" then
+		onRequest(clientID, message)
 	end
 end
 
--- The engine leaves out many idle units, such as finished factories and new builders.
-local function recordNewlyIdle()
-	local idle = {}
-	for _, unitID in ipairs(Spring.GetTeamUnitsByDefs(Spring.GetLocalTeamID(), workerDefIDs)) do
-		if isIdle(unitID) then
-			idle[unitID] = true
-			if not wasIdle[unitID] then
-				recordUnit("unit_idle", unitID, Spring.GetUnitDefID(unitID) --[[@as UnitDefID]])
-			end
+local function onClose(clientID)
+	local client = clients[clientID]
+	if client then
+		log(client.name .. " disconnected")
+		seats:remove(clientID)
+		clients[clientID] = nil
+		version = version + 1
+	end
+end
+
+local function onStatus()
+	version = version + 1
+	log(listener.problem and ("cannot listen: " .. listener.problem) or ("listening on port " .. listener.port))
+end
+
+--------------------------------------------------------------------------------
+-- For the gadget --------------------------------------------------------------
+
+---@return McpSeat[] seats
+---@return McpRequest[] requests
+local function take()
+	local taken = requests
+	requests = {}
+	return seats:list(), taken
+end
+
+---@param clientID integer
+---@param message table
+---@param seatID integer? given for what only matters while the client still has that seat
+local function deliver(clientID, message, seatID)
+	if clients[clientID] then
+		local seat = seats:ofClient(clientID)
+		if not seatID or (seat and seat.seatID == seatID) then
+			send(clientID, message)
 		end
 	end
-	wasIdle = idle
+end
+
+---@param unitDefID UnitDefID
+---@return string title
+---@return string description
+local function getUnitText(unitDefID)
+	local unitDef = UnitDefs[unitDefID]
+	return unitDef.translatedHumanName or unitDef.name, unitDef.translatedTooltip or ""
+end
+
+---@return { isMetalMap: boolean, metal: McpSpot[], geo: McpSpot[] }? spots nil until they are known
+local function getSpots()
+	local finder = WG.resource_spot_finder
+	if not finder then
+		return nil
+	end
+	local lists = { metal = finder.allMetalSpots or {}, geo = finder.allGeoSpots or {} }
+	local spots = { isMetalMap = finder.isMetalMap or false }
+	for kind, list in pairs(lists) do
+		spots[kind] = {}
+		for i, spot in ipairs(list) do
+			spots[kind][i] = { x = spot.x, z = spot.z, worth = spot.worth }
+		end
+	end
+	return spots
+end
+
+---@param isMetal boolean
+---@param index integer in the list from getSpots
+---@param unitDefID UnitDefID
+---@param facing integer
+---@return { x: number, z: number }[] positions with the full yield, whether or not something is in the way
+local function getSpotPositions(isMetal, index, unitDefID, facing)
+	local finder = WG.resource_spot_finder
+	local spot = (isMetal and finder.allMetalSpots or finder.allGeoSpots)[index]
+	return finder.GetBuildingPositions(spot, unitDefID, facing, false)
+end
+
+local GADGET_FUNCTIONS = {
+	McpTake = take,
+	McpDeliver = deliver,
+	McpGetUnitText = getUnitText,
+	McpGetSpots = getSpots,
+	McpGetSpotPositions = getSpotPositions,
+}
+
+--------------------------------------------------------------------------------
+-- For the panel ---------------------------------------------------------------
+
+local bridge = {}
+
+function bridge.GetVersion()
+	return version
+end
+
+function bridge.GetStatus()
+	return { listening = listener.listening, port = listener.port, problem = listener.problem }
+end
+
+function bridge.GetTeams()
+	local teams = {}
+	for i, teamID in ipairs(playableTeamIDs) do
+		local seat = seats:ofTeam(teamID)
+		teams[i] = {
+			teamID = teamID,
+			name = getTeamName(teamID),
+			isOwn = teamID == ownTeamID,
+			clientID = seat and seat.clientID,
+		}
+	end
+	return teams
+end
+
+function bridge.GetClients()
+	local list = {}
+	for clientID, client in pairs(clients) do
+		local seat = seats:ofClient(clientID)
+		list[#list + 1] = { clientID = clientID, name = client.name, teamID = seat and seat.teamID }
+	end
+	table.sort(list, function(a, b)
+		return a.clientID < b.clientID
+	end)
+	return list
+end
+
+function bridge.Assign(teamID, clientID)
+	if clientID == nil or clients[clientID] then
+		seats:assign(teamID, clientID)
+	end
+end
+
+--------------------------------------------------------------------------------
+-- Callins ---------------------------------------------------------------------
+
+-- So that clients get their teams back after a reload of LuaUI
+function widget:GetConfigData()
+	return { matchID = matchID, engineMatchID = getEngineMatchID() }
+end
+
+function widget:SetConfigData(data)
+	if data.matchID and data.engineMatchID and data.engineMatchID == getEngineMatchID() then
+		matchID = data.matchID
+	end
 end
 
 function widget:Initialize()
 	local refusal = getRefusal()
 	if refusal then
-		Spring.Echo("[MCP Bridge] not available: " .. refusal)
+		log("not available: " .. refusal)
 		widgetHandler:RemoveWidget()
 		return
 	end
-	updates = Updates.new({
-		getSummary = function()
-			return Queries.get_summary({})
-		end,
-		isIdle = isIdle,
-		send = send,
-	})
-	connection = Connection.new(Spring.GetConfigInt("MCPBridgePort", DEFAULT_PORT), {
-		onOpen = onOpen,
+	findPlayableTeams()
+	seats = Seats.new(playableTeamIDs, onSeatChanged)
+	listener = Listener.new(Spring.GetConfigInt("MCPBridgePort", DEFAULT_PORT), {
 		onLine = onLine,
 		onClose = onClose,
+		onStatus = onStatus,
 	})
+	for name, func in pairs(GADGET_FUNCTIONS) do
+		widgetHandler:RegisterGlobal(name, func)
+	end
+	WG.mcpBridge = bridge
 end
 
 function widget:Shutdown()
-	if connection then
-		connection:close()
+	if listener then
+		WG.mcpBridge = nil
+		for name in pairs(GADGET_FUNCTIONS) do
+			widgetHandler:DeregisterGlobal(name)
+		end
+		listener:shutdown()
 	end
 end
 
 function widget:Update(deltaTime)
 	refusalTimer = refusalTimer + deltaTime
-	if refusalTimer >= 1 then
+	if refusalTimer >= REFUSAL_CHECK_SECONDS then
 		refusalTimer = 0
 		local refusal = getRefusal()
 		if refusal then
-			Spring.Echo("[MCP Bridge] stopped: " .. refusal)
+			log("stopped: " .. refusal)
 			widgetHandler:RemoveWidget()
 			return
 		end
 	end
-	connection:update(deltaTime)
-end
-
-function widget:GameFrame(frame)
-	if not welcomed or frame % GAME_SPEED ~= 0 then
-		return
-	end
-	local teamID = Spring.GetLocalTeamID()
-	for _, resource in ipairs({ "metal", "energy" }) do
-		local current, storage = Spring.GetTeamResources(teamID, resource)
-		if current and storage then
-			updates:checkResource(resource, current, storage, frame)
-		end
-	end
-	recordNewlyIdle()
-	updates:tick(frame)
-end
-
-function widget:GameStart()
-	if welcomed then
-		updates:record({ event = "game_start" }, Spring.GetGameFrame())
-	end
-end
-
-function widget:GameOver(winningAllyTeams)
-	sendGameOver(table.contains(winningAllyTeams, Spring.GetLocalAllyTeamID()))
-end
-
-function widget:TeamDied(teamID)
-	if teamID == Spring.GetLocalTeamID() then
-		sendGameOver(false)
-	end
-end
-
-function widget:UnitFinished(unitID, unitDefID, unitTeam)
-	if unitTeam == Spring.GetLocalTeamID() then
-		recordUnit("unit_finished", unitID, unitDefID)
-	end
-end
-
-function widget:UnitDestroyed(unitID, unitDefID, unitTeam)
-	if unitTeam == Spring.GetLocalTeamID() then
-		recordUnit("unit_destroyed", unitID, unitDefID)
-	elseif not Spring.AreTeamsAllied(unitTeam, Spring.GetLocalTeamID()) then
-		recordUnit("enemy_destroyed", unitID, unitDefID)
-	end
-end
-
-function widget:UnitDamaged(unitID, unitDefID, unitTeam)
-	if unitTeam == Spring.GetLocalTeamID() then
-		recordUnit("under_attack", unitID, unitDefID)
-	end
-end
-
-function widget:UnitEnteredLos(unitID, unitTeam)
-	if not Spring.AreTeamsAllied(unitTeam, Spring.GetLocalTeamID()) then
-		local unitDefID = Spring.GetUnitDefID(unitID)
-		if unitDefID then
-			recordUnit("enemy_spotted", unitID, unitDefID)
-		end
-	end
+	listener:update(deltaTime)
 end

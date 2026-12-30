@@ -1,6 +1,8 @@
--- The methods that act. Every order is checked here, because the engine drops a bad one without a word.
+-- The methods that command units. Every order is checked here, because the engine drops a bad one without a word.
+-- Runs in the gadget's unsynced half, as the team that gives the orders.
 
 local BuildSites = require("modules/mcp_bridge/build_sites")
+local OrderMessage = require("modules/mcp_bridge/order_message")
 
 local MAX_ORDERS = 100
 local MAX_PRODUCE = 100
@@ -176,14 +178,28 @@ local COMMANDS = {
 	cloak = { id = GameCMD.WANT_CLOAK, read = readFlag, isState = true },
 }
 
+---@param teamID TeamID
+---@param unitIDs UnitID[]
+---@param commandID integer
+---@param params number[]
+---@param options string[]
+local function send(teamID, unitIDs, commandID, params, options)
+	Spring.SendLuaRulesMsg(OrderMessage.Encode({
+		teamID = teamID,
+		unitIDs = unitIDs,
+		commandID = commandID,
+		params = params,
+		options = options,
+	}))
+end
+
 ---@return UnitID[]? unitIDs
 ---@return string? err
-local function readUnits(order)
+local function readUnits(teamID, order)
 	local unitIDs = order.unit_ids
 	if type(unitIDs) ~= "table" or #unitIDs == 0 then
 		return nil, "unit_ids must be a list of at least one unit ID"
 	end
-	local teamID = Spring.GetLocalTeamID()
 	for i = 1, #unitIDs do
 		local unitID = unitIDs[i]
 		if not isInteger(unitID) then
@@ -219,7 +235,7 @@ end
 
 ---@return integer? unitCount
 ---@return string? err
-local function giveBuild(order, unitIDs)
+local function giveBuild(teamID, order, unitIDs)
 	local unitDefID, makers = readMakers(order, unitIDs, false)
 	if not unitDefID then
 		return nil, makers --[[@as string]]
@@ -253,13 +269,13 @@ local function giveBuild(order, unitIDs)
 		BuildSites.Forget(makers)
 	end
 	BuildSites.Remember(makers, site)
-	Spring.GiveOrderToUnitArray(makers, -unitDefID, { x, y, z, facing }, order.queue and { "shift" } or {})
+	send(teamID, makers, -unitDefID, { x, y, z, facing }, order.queue and { "shift" } or {})
 	return #makers
 end
 
 ---@return integer? unitCount
 ---@return string? err
-local function giveProduce(order, unitIDs)
+local function giveProduce(teamID, order, unitIDs)
 	local unitDefID, makers = readMakers(order, unitIDs, true)
 	if not unitDefID then
 		return nil, makers --[[@as string]]
@@ -270,7 +286,7 @@ local function giveProduce(order, unitIDs)
 	end
 	for _, step in ipairs(PRODUCE_STEPS) do
 		while remaining >= step.count do
-			Spring.GiveOrderToUnitArray(makers, -unitDefID, {}, step.options)
+			send(teamID, makers, -unitDefID, {}, step.options)
 			remaining = remaining - step.count
 		end
 	end
@@ -279,18 +295,18 @@ end
 
 ---@return integer? unitCount
 ---@return string? err
-local function giveOrder(order)
+local function giveOrder(teamID, order)
 	if type(order) ~= "table" then
 		return nil, "An order must be an object"
 	end
-	local unitIDs, err = readUnits(order)
+	local unitIDs, err = readUnits(teamID, order)
 	if not unitIDs then
 		return nil, err
 	end
 	if order.command == "build" then
-		return giveBuild(order, unitIDs)
+		return giveBuild(teamID, order, unitIDs)
 	elseif order.command == "produce" then
-		return giveProduce(order, unitIDs)
+		return giveProduce(teamID, order, unitIDs)
 	end
 
 	local command = COMMANDS[order.command]
@@ -305,16 +321,17 @@ local function giveOrder(order)
 	if not order.queue and not command.isState then
 		BuildSites.Forget(unitIDs)
 	end
-	Spring.GiveOrderToUnitArray(unitIDs, command.id, params, options)
+	send(teamID, unitIDs, command.id, params, options)
 	return #unitIDs
 end
 
 local Orders = {}
 
+---@param teamID TeamID
 ---@param params table
 ---@return table? result
 ---@return string? err
-function Orders.give_orders(params)
+function Orders.give_orders(teamID, params)
 	local orders = params.orders
 	if type(orders) ~= "table" or #orders == 0 or #orders > MAX_ORDERS then
 		return nil, "orders must be a list of 1 to " .. MAX_ORDERS .. " orders"
@@ -324,30 +341,10 @@ function Orders.give_orders(params)
 	end
 	local results = {}
 	for i = 1, #orders do
-		local unitCount, err = giveOrder(orders[i])
+		local unitCount, err = giveOrder(teamID, orders[i])
 		results[i] = { ok = unitCount ~= nil, units = unitCount, error = err }
 	end
 	return { results = results }
-end
-
----@param params table
----@return table? result
----@return string? err
-function Orders.set_game_speed(params)
-	local speed, paused = params.speed, params.paused
-	if speed ~= nil and (type(speed) ~= "number" or speed < 0.1 or speed > 20) then
-		return nil, "speed must be a number from 0.1 to 20"
-	end
-	if paused ~= nil and type(paused) ~= "boolean" then
-		return nil, "paused must be true or false"
-	end
-	if speed then
-		Spring.SendCommands("setspeed " .. speed)
-	end
-	if paused ~= nil then
-		Spring.SendCommands("pause " .. (paused and 1 or 0))
-	end
-	return { requested = { speed = speed, paused = paused } }
 end
 
 return Orders

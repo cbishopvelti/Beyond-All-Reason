@@ -4,14 +4,12 @@ local SpecEnv = require("spec/support/spec_env")
 local MY_TEAM, ALLY_TEAM, ENEMY_TEAM, GAIA_TEAM = 0, 1, 2, 3
 local MAX_UNITS = 32000
 
-local COMMANDER, LAB, SOLAR, TANK, LLT, EXTRACTOR, WIND, SHIELD, NANO = 1, 2, 3, 4, 5, 6, 7, 8, 9
+local COMMANDER, LAB, SOLAR, TANK, LLT, EXTRACTOR, WIND, SHIELD, NANO, MOHO = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
 
 local function makeUnitDef(id, name, fields)
 	local unitDef = {
 		id = id,
 		name = name,
-		translatedHumanName = name .. " title",
-		translatedTooltip = name .. " description",
 		customParams = {},
 		weapons = {},
 		buildOptions = {},
@@ -63,7 +61,7 @@ describe("MCP queries", function()
 	local teams ---@type table<integer, table>
 	local teamRules ---@type table<integer, table>
 	local isBlocked ---@type fun(x: number, z: number): boolean
-	local WG ---@type table
+	local spots ---@type { isMetalMap: boolean, metal: table[], geo: table[] }
 	local queries ---@type table
 	local env ---@type table
 
@@ -113,6 +111,7 @@ describe("MCP queries", function()
 			makeUnitDef(WIND, "armwin", { windGenerator = 25, customParams = { unitgroup = "energy" } }),
 			makeUnitDef(SHIELD, "armgate", { weapons = { { weaponDef = 1, onlyTargets = {} } } }),
 			makeUnitDef(NANO, "armnanotc", { buildSpeed = 200, canAssist = true }),
+			makeUnitDef(MOHO, "armmoho", { extractsMetal = 0.004, customParams = { techlevel = "2" } }),
 		}
 		local unitDefNames = {}
 		for _, unitDef in ipairs(unitDefs) do
@@ -144,30 +143,27 @@ describe("MCP queries", function()
 			return ids
 		end
 
-		WG = {
-			resource_spot_finder = {
-				isMetalMap = false,
-				metalSpotsList = { { x = 100, z = 100, worth = 2000 }, { x = 500, z = 100, worth = 1000 } },
-				geoSpotsList = {},
-			},
-			resource_spot_builder = {
-				GetMexBuildings = function()
-					return { [EXTRACTOR] = 0.001 }
-				end,
-				GetGeoBuildings = function()
-					return {}
-				end,
-				SpotHasExtractor = function(spot)
-					return spot.extractor or false
-				end,
-				GetExtractorBuildOptions = function(spot)
-					return not spot.extractor and { { x = spot.x + 8, z = spot.z } } or nil
-				end,
-			},
+		spots = {
+			isMetalMap = false,
+			metal = { { x = 100, z = 100, worth = 2000 }, { x = 500, z = 100, worth = 1000 } },
+			geo = {},
 		}
 
 		env = SpecEnv.new({
-			WG = WG,
+			Script = {
+				LuaUI = {
+					McpGetUnitText = function(unitDefID)
+						return unitDefs[unitDefID].name .. " title", "A description"
+					end,
+					McpGetSpots = function()
+						return spots
+					end,
+					McpGetSpotPositions = function(isMetal, index)
+						local spot = spots[isMetal and "metal" or "geo"][index]
+						return { { x = spot.x + 24, z = spot.z }, { x = spot.x + 8, z = spot.z } }
+					end,
+				},
+			},
 			-- The engine adds bit_and; every order in these specs has no options.
 			math = {
 				bit_and = function()
@@ -205,15 +201,13 @@ describe("MCP queries", function()
 				squareSize = 8,
 				footprintScale = 2,
 				maxUnits = MAX_UNITS,
+				extractorRadius = 90,
 				windMin = 0,
 				windMax = 20,
 				tidal = 15,
 				armorTypes = { default = 0, vtol = 1 },
 			},
 			Spring = {
-				GetMyTeamID = function()
-					return MY_TEAM
-				end,
 				GetGaiaTeamID = function()
 					return GAIA_TEAM
 				end,
@@ -282,6 +276,16 @@ describe("MCP queries", function()
 				GetTeamUnits = visibleIDs,
 				GetAllUnits = function()
 					return visibleIDs()
+				end,
+				GetUnitsInCylinder = function(x, z, radius)
+					local ids = {}
+					for _, unitID in ipairs(visibleIDs()) do
+						local unit = units[unitID]
+						if math.abs(unit.x - x) <= radius and math.abs(unit.z - z) <= radius then
+							ids[#ids + 1] = unitID
+						end
+					end
+					return ids
 				end,
 				GetUnitTeam = function(unitID)
 					local unit = visible(unitID)
@@ -379,7 +383,7 @@ describe("MCP queries", function()
 			addUnit(4, SOLAR, MY_TEAM, { progress = 0.5 })
 			addUnit(5, SOLAR, ALLY_TEAM)
 
-			local summary = queries.get_summary({})
+			local summary = queries.get_summary(MY_TEAM, {})
 
 			assert.are.same({ armcom = 1, armsolar = 2 }, summary.own_units)
 			assert.are.equal(1, summary.under_construction)
@@ -394,7 +398,7 @@ describe("MCP queries", function()
 			addUnit(6, TANK, MY_TEAM)
 			addUnit(7, NANO, MY_TEAM)
 
-			local summary = queries.get_summary({})
+			local summary = queries.get_summary(MY_TEAM, {})
 
 			assert.are.same({ 1 }, summary.idle_builders)
 			assert.are.same({ 4 }, summary.idle_factories)
@@ -406,11 +410,11 @@ describe("MCP queries", function()
 			addUnit(3, TANK, ENEMY_TEAM, { hidden = true })
 			addUnit(4, TANK, GAIA_TEAM)
 
-			assert.are.same({ armstump = 1, unknown = 1 }, queries.get_summary({}).visible_enemies)
+			assert.are.same({ armstump = 1, unknown = 1 }, queries.get_summary(MY_TEAM, {}).visible_enemies)
 		end)
 
 		it("reads the economy and the clock before the game has started", function()
-			local summary = queries.get_summary({})
+			local summary = queries.get_summary(MY_TEAM, {})
 
 			assert.is_false(summary.started)
 			assert.are.equal(0, summary.time)
@@ -425,13 +429,12 @@ describe("MCP queries", function()
 
 	describe("get_map", function()
 		it("says who holds each spot", function()
-			addUnit(1, EXTRACTOR, MY_TEAM)
-			addUnit(2, EXTRACTOR, ENEMY_TEAM)
-			local spots = WG.resource_spot_finder.metalSpotsList
-			spots[1].extractor, spots[2].extractor = 1, 2
-			spots[3] = { x = 900, z = 100, worth = 1000 }
+			addUnit(1, EXTRACTOR, MY_TEAM, { x = 108, z = 100 })
+			addUnit(2, EXTRACTOR, ENEMY_TEAM, { x = 508, z = 100 })
+			addUnit(3, TANK, MY_TEAM, { x = 900, z = 100 })
+			spots.metal[3] = { x = 900, z = 100, worth = 1000 }
 
-			local map = queries.get_map({})
+			local map = queries.get_map(MY_TEAM, {})
 
 			assert.are.same({
 				{ x = 100, z = 100, occupied_by = "own" },
@@ -443,19 +446,18 @@ describe("MCP queries", function()
 		end)
 
 		it("leaves out the start position until there is one", function()
-			assert.is_nil(queries.get_map({}).start_position)
+			assert.is_nil(queries.get_map(MY_TEAM, {}).start_position)
 
 			env.Spring.GetTeamStartPosition = function()
 				return 300, 10, 400
 			end
-			assert.are.same({ x = 300, z = 400 }, queries.get_map({}).start_position)
+			assert.are.same({ x = 300, z = 400 }, queries.get_map(MY_TEAM, {}).start_position)
 		end)
 
 		it("marks a metal map, which has no spots", function()
-			WG.resource_spot_finder.isMetalMap = true
-			WG.resource_spot_finder.metalSpotsList = false
+			spots.isMetalMap, spots.metal = true, {}
 
-			local map = queries.get_map({})
+			local map = queries.get_map(MY_TEAM, {})
 
 			assert.is_true(map.metal_map)
 			assert.are.same({}, map.metal_spots)
@@ -465,7 +467,7 @@ describe("MCP queries", function()
 	it("list_teams leaves out Gaia and does not reveal an enemy's faction beyond its lobby choice", function()
 		teams[ENEMY_TEAM].side = "Random"
 
-		local rows = queries.list_teams({}).teams
+		local rows = queries.list_teams(MY_TEAM, {}).teams
 
 		assert.are.equal(3, #rows)
 		assert.are.same({ "self", "ally", "enemy" }, { rows[1].relation, rows[2].relation, rows[3].relation })
@@ -485,7 +487,7 @@ describe("MCP queries", function()
 			addUnit(2, LAB, MY_TEAM, { progress = 0.25, queue = { { id = -TANK, params = {} } } })
 			addUnit(3, TANK, ALLY_TEAM)
 
-			local result = queries.list_units({})
+			local result = queries.list_units(MY_TEAM, {})
 
 			assert.are.same({ 1, 2 }, idsOf(result.units))
 			assert.is_near(10.13, result.units[1].x, 1e-3)
@@ -500,7 +502,7 @@ describe("MCP queries", function()
 			addUnit(1, TANK, ENEMY_TEAM, { radar = true, x = 5, z = 6 })
 			addUnit(2, TANK, ENEMY_TEAM, { hidden = true })
 
-			local result = queries.list_units({ scope = "enemy" })
+			local result = queries.list_units(MY_TEAM, { scope = "enemy" })
 
 			assert.are.same({ { unit_id = 1, team_id = ENEMY_TEAM, x = 5, z = 6, radar = true } }, result.units)
 		end)
@@ -511,7 +513,7 @@ describe("MCP queries", function()
 			addUnit(3, TANK, MY_TEAM, { x = 50 })
 			addUnit(4, TANK, MY_TEAM, { x = 101 })
 
-			local result = queries.list_units({ x = 0, z = 0, radius = 100, limit = 2 })
+			local result = queries.list_units(MY_TEAM, { x = 0, z = 0, radius = 100, limit = 2 })
 
 			assert.are.same({ 2, 3 }, idsOf(result.units))
 			assert.are.equal(3, result.total)
@@ -530,9 +532,9 @@ describe("MCP queries", function()
 				building = { SHIELD },
 			}
 			for kind, unitIDs in pairs(expected) do
-				assert.are.same(unitIDs, idsOf(queries.list_units({ kind = kind }).units))
+				assert.are.same(unitIDs, idsOf(queries.list_units(MY_TEAM, { kind = kind }).units))
 			end
-			assert.are.same({ LLT }, idsOf(queries.list_units({ name = "armllt" }).units))
+			assert.are.same({ LLT }, idsOf(queries.list_units(MY_TEAM, { name = "armllt" }).units))
 		end)
 
 		it("explains params it cannot use", function()
@@ -544,7 +546,7 @@ describe("MCP queries", function()
 				{ limit = 0 },
 				{ limit = "many" },
 			}) do
-				local result, err = queries.list_units(params)
+				local result, err = queries.list_units(MY_TEAM, params)
 				assert.is_nil(result)
 				assert.is_string(err)
 			end
@@ -562,7 +564,7 @@ describe("MCP queries", function()
 				},
 			})
 
-			local unit = queries.get_unit({ unit_id = 1 })
+			local unit = queries.get_unit(MY_TEAM, { unit_id = 1 })
 
 			assert.are.same({
 				{ command = "build", name = "armsolar", x = 64, z = 80, facing = 2 },
@@ -586,13 +588,13 @@ describe("MCP queries", function()
 				{ command = "produce", name = "armstump", count = 2 },
 				{ command = "produce", name = "armcom", count = 1 },
 				{ command = "produce", name = "armstump", count = 1 },
-			}, queries.get_unit({ unit_id = 1 }).orders)
+			}, queries.get_unit(MY_TEAM, { unit_id = 1 }).orders)
 		end)
 
 		it("keeps an enemy's orders, states and build options out", function()
 			addUnit(1, COMMANDER, ENEMY_TEAM)
 
-			local unit = queries.get_unit({ unit_id = 1 })
+			local unit = queries.get_unit(MY_TEAM, { unit_id = 1 })
 
 			assert.are.equal("armcom title", unit.title)
 			assert.are.equal(500, unit.max_health)
@@ -605,7 +607,7 @@ describe("MCP queries", function()
 			addUnit(1, TANK, ENEMY_TEAM, { hidden = true })
 
 			for _, unitID in ipairs({ 1, 2 }) do
-				local unit, err = queries.get_unit({ unit_id = unitID })
+				local unit, err = queries.get_unit(MY_TEAM, { unit_id = unitID })
 				assert.is_nil(unit)
 				assert.are.equal(("Unit %d is not visible or does not exist"):format(unitID), err)
 			end
@@ -614,8 +616,8 @@ describe("MCP queries", function()
 
 	describe("get_unit_type", function()
 		it("sums weapon damage and tells anti-air from ground weapons", function()
-			local commander = queries.get_unit_type({ name = "armcom" })
-			local tank = queries.get_unit_type({ name = "armstump" })
+			local commander = queries.get_unit_type(MY_TEAM, { name = "armcom" })
+			local tank = queries.get_unit_type(MY_TEAM, { name = "armstump" })
 
 			assert.is_near(60, tank.dps, 1e-3)
 			assert.is_near(60, commander.dps, 1e-3) -- without its D-gun
@@ -627,9 +629,9 @@ describe("MCP queries", function()
 		end)
 
 		it("reads income that depends on upkeep, wind or the map's spots", function()
-			assert.are.equal(20, queries.get_unit_type({ name = "armsolar" }).energy_make)
-			assert.is_near(14.9, queries.get_unit_type({ name = "armwin" }).energy_make, 1e-3)
-			assert.is_near(1.5, queries.get_unit_type({ name = "armmex" }).metal_make, 1e-3)
+			assert.are.equal(20, queries.get_unit_type(MY_TEAM, { name = "armsolar" }).energy_make)
+			assert.is_near(14.9, queries.get_unit_type(MY_TEAM, { name = "armwin" }).energy_make, 1e-3)
+			assert.is_near(1.5, queries.get_unit_type(MY_TEAM, { name = "armmex" }).metal_make, 1e-3)
 		end)
 	end)
 
@@ -639,12 +641,12 @@ describe("MCP queries", function()
 			teamRules[MY_TEAM]["builder_blocked_" .. COMMANDER .. "_" .. SOLAR] = "tech"
 			addUnit(1, COMMANDER, MY_TEAM)
 
-			local options = queries.list_build_options({ unit_id = 1 }).options
+			local options = queries.list_build_options(MY_TEAM, { unit_id = 1 }).options
 
 			assert.are.equal(1, #options)
 			assert.are.equal("armmex", options[1].name)
 			assert.are.equal("economy", options[1].kind)
-			assert.are.same({ "armmex" }, queries.get_unit({ unit_id = 1 }).build_options)
+			assert.are.same({ "armmex" }, queries.get_unit(MY_TEAM, { unit_id = 1 }).build_options)
 		end)
 
 		it("refuses units that build nothing or belong to someone else", function()
@@ -653,7 +655,7 @@ describe("MCP queries", function()
 			addUnit(3, COMMANDER, ENEMY_TEAM, { radar = true })
 
 			for unitID = 1, 3 do
-				local result, err = queries.list_build_options({ unit_id = unitID })
+				local result, err = queries.list_build_options(MY_TEAM, { unit_id = unitID })
 				assert.is_nil(result)
 				assert.is_string(err)
 			end
@@ -666,7 +668,7 @@ describe("MCP queries", function()
 				return x < 240
 			end
 
-			local position = queries.find_build_position({ name = "armsolar", x = 160, z = 160, facing = 1 })
+			local position = queries.find_build_position(MY_TEAM, { name = "armsolar", x = 160, z = 160, facing = 1 })
 
 			assert.are.same({ x = 240, z = 160, facing = 1 }, position)
 		end)
@@ -676,32 +678,29 @@ describe("MCP queries", function()
 				return x < 240
 			end
 
-			local position, err = queries.find_build_position({ name = "armsolar", x = 160, z = 160, radius = 64 })
+			local position, err =
+				queries.find_build_position(MY_TEAM, { name = "armsolar", x = 160, z = 160, radius = 64 })
 
 			assert.is_nil(position)
 			assert.is_string(err)
 		end)
 
-		it("skips ground the shroud hides", function()
-			WG.shroud = {
-				active = true,
-				isHidden = function(x)
-					return x < 200
-				end,
-			}
-
-			local position = queries.find_build_position({ name = "armsolar", x = 160, z = 160 })
-
-			assert.are.same({ x = 208, z = 160, facing = 0 }, position)
-		end)
-
 		it("puts an extractor on the nearest free spot", function()
-			WG.resource_spot_finder.metalSpotsList[1].extractor = 1
+			addUnit(1, EXTRACTOR, MY_TEAM, { x = 108, z = 100 })
 
-			local position = queries.find_build_position({ name = "armmex", x = 100, z = 100 })
+			local position = queries.find_build_position(MY_TEAM, { name = "armmex", x = 100, z = 100 })
 
 			assert.are.same({ x = 508, z = 100, facing = 0 }, position)
-			assert.is_nil(queries.find_build_position({ name = "armmex", x = 100, z = 100, radius = 300 }))
+			assert.is_nil(queries.find_build_position(MY_TEAM, { name = "armmex", x = 100, z = 100, radius = 300 }))
+		end)
+
+		it("puts a better extractor in the place of the team's old one, but not of an enemy's", function()
+			local request = { name = "armmoho", x = 100, z = 100, radius = 300 }
+			addUnit(1, EXTRACTOR, MY_TEAM, { x = 116, z = 100 })
+			assert.are.same({ x = 116, z = 100, facing = 0 }, queries.find_build_position(MY_TEAM, request))
+
+			units[1].team = ENEMY_TEAM
+			assert.is_nil(queries.find_build_position(MY_TEAM, request))
 		end)
 
 		it("avoids buildings that a builder has queued", function()
@@ -712,40 +711,31 @@ describe("MCP queries", function()
 				},
 			})
 
-			local solar = queries.find_build_position({ name = "armsolar", x = 160, z = 160 })
-			local extractor = queries.find_build_position({ name = "armmex", x = 100, z = 100 })
+			local solar = queries.find_build_position(MY_TEAM, { name = "armsolar", x = 160, z = 160 })
+			local extractor = queries.find_build_position(MY_TEAM, { name = "armmex", x = 100, z = 100 })
 
 			assert.is_true(math.abs(solar.x - 160) >= 32 or math.abs(solar.z - 160) >= 48)
 			assert.are.equal(508, extractor.x)
 		end)
 
 		it("puts an extractor anywhere on a metal map", function()
-			WG.resource_spot_finder.isMetalMap = true
-			WG.resource_spot_finder.metalSpotsList = false
+			spots.isMetalMap, spots.metal = true, {}
 
-			local position = queries.find_build_position({ name = "armmex", x = 160, z = 160 })
+			local position = queries.find_build_position(MY_TEAM, { name = "armmex", x = 160, z = 160 })
 
 			assert.are.same({ x = 160, z = 160, facing = 0 }, position)
 		end)
 
 		it("refuses mobile units", function()
-			assert.is_nil(queries.find_build_position({ name = "armstump", x = 160, z = 160 }))
+			assert.is_nil(queries.find_build_position(MY_TEAM, { name = "armstump", x = 160, z = 160 }))
 		end)
 	end)
 
-	it("list_features returns what can be reclaimed or resurrected and is not hidden", function()
+	it("list_features returns what can be reclaimed or resurrected", function()
 		features[1] = { x = 90, z = 0, metal = 120, energy = 0, unit = "armstump" }
 		features[2] = { x = 10, z = 0, metal = 0, energy = 250 }
 		features[3] = { x = 20, z = 0, metal = 0, energy = 0 }
-		features[4] = { x = 30, z = 0, metal = 50, energy = 0 }
-		WG.shroud = {
-			active = true,
-			isFeatureHidden = function(featureID)
-				return featureID == 4
-			end,
-		}
-
-		local result = queries.list_features({ x = 0, z = 0, radius = 100 })
+		local result = queries.list_features(MY_TEAM, { x = 0, z = 0, radius = 100 })
 
 		assert.are.same({
 			{ feature_id = 2, name = "armstump_dead", x = 10, z = 0, metal = 0, energy = 250 },

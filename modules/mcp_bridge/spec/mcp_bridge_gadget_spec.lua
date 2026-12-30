@@ -1,0 +1,304 @@
+local SpecEnv = VFS.Include("spec/support/spec_env.lua")
+
+local HUMAN_TEAM, RED, BLUE, GAIA = 0, 1, 2, 3
+local BUILDER, TANK = 1, 2
+
+describe("MCP Bridge gadget", function()
+	local gadget ---@type table<string, any>
+	local callins ---@type table<string, boolean> whether each is in force
+	local seats ---@type McpSeat[]
+	local requests ---@type McpRequest[]
+	local delivered ---@type table[]
+	local units ---@type table<integer, { team: integer, def: integer, seenBy: table<integer, boolean> }>
+	local idle ---@type table<integer, boolean>
+	local readAs ---@type integer? the team that CallAsTeam runs for
+	local given ---@type table[]
+	local players ---@type table<integer, { spectator: boolean, team: integer }>
+	local env ---@type table
+
+	local function start(isSynced)
+		gadget, callins = {}, {}
+		env = SpecEnv.new({
+			gadget = gadget,
+			gadgetHandler = {
+				IsSyncedCode = function()
+					return isSynced
+				end,
+				RemoveCallIn = function(_, name)
+					callins[name] = false
+				end,
+				UpdateCallIn = function(_, name)
+					callins[name] = true
+				end,
+			},
+			CallAsTeam = function(access, func, ...)
+				readAs = access.read
+				local results = { pcall(func, ...) }
+				readAs = nil
+				assert(results[1], results[2])
+				return unpack(results, 2)
+			end,
+			Script = {
+				LuaUI = setmetatable({
+					McpTake = function()
+						local taken = requests
+						requests = {}
+						return seats, taken
+					end,
+					McpDeliver = function(clientID, message, seatID)
+						delivered[#delivered + 1] = { clientID = clientID, message = message, seatID = seatID }
+					end,
+				}, {
+					__call = function()
+						return seats ~= nil
+					end,
+				}),
+			},
+			Game = { gameSpeed = 30 },
+			UnitDefs = { [BUILDER] = { name = "armck" }, [TANK] = { name = "armstump" } },
+			includes = {
+				["modules/mcp_bridge/queries.lua"] = {
+					get_summary = function(teamID)
+						return { team_id = teamID, readAs = readAs }
+					end,
+					fail = function()
+						return nil, "Not visible"
+					end,
+					explode = function()
+						error("boom")
+					end,
+				},
+				["modules/mcp_bridge/orders.lua"] = {},
+				["modules/mcp_bridge/unit_kinds.lua"] = {
+					NeedsOrders = function(unitDefID)
+						return unitDefID == BUILDER
+					end,
+				},
+				["modules/unit_idle_states.lua"] = {
+					IsIdle = function(unitID)
+						return idle[unitID] == true
+					end,
+				},
+			},
+			Spring = {
+				Log = function() end,
+				GetLocalPlayerID = function()
+					return 0
+				end,
+				GetPlayerList = function()
+					return table.sortedKeys(players)
+				end,
+				GetPlayerInfo = function(playerID)
+					local player = players[playerID]
+					return "Name", true, player.spectator, player.team
+				end,
+				GetTeamInfo = function(teamID)
+					return teamID, 0, false, teamID == RED or teamID == BLUE, "Cortex", teamID
+				end,
+				GetTeamLuaAI = function(teamID)
+					return (teamID == RED or teamID == BLUE) and "MCPAI" or ""
+				end,
+				GetTeamAllyTeamID = function(teamID)
+					return teamID + 10
+				end,
+				GetGaiaTeamID = function()
+					return GAIA
+				end,
+				AreTeamsAllied = function(a, b)
+					return a == b
+				end,
+				GetGameFrame = function()
+					return 300
+				end,
+				GetTeamResources = function()
+					return 500, 1000
+				end,
+				GetTeamUnitsByDefs = function(teamID)
+					local ids = {}
+					for unitID, unit in pairs(units) do
+						if unit.team == teamID and unit.def == BUILDER then
+							ids[#ids + 1] = unitID
+						end
+					end
+					return ids
+				end,
+				GetUnitTeam = function(unitID)
+					return units[unitID] and units[unitID].team
+				end,
+				GetUnitDefID = function(unitID)
+					local unit = units[unitID]
+					return (readAs == unit.team or unit.seenBy[readAs]) and unit.def or nil
+				end,
+				IsUnitInLos = function(unitID, allyTeamID)
+					return units[unitID].seenBy[allyTeamID - 10] == true
+				end,
+				GetUnitIsDead = function()
+					return false
+				end,
+				GetUnitPosition = function()
+					return 10.6, 0, 20.2
+				end,
+				GiveOrderToUnitArray = function(...)
+					given[#given + 1] = { ... }
+				end,
+			},
+		})
+		SpecEnv.include(env, "modules/mcp_bridge/gadgets/api_mcp_bridge.lua")
+		if gadget.Initialize then
+			gadget:Initialize()
+		end
+	end
+
+	---@return table<integer, string[]> names of the events that each client got
+	local function eventsByClient()
+		for second = 11, 60 do
+			gadget:GameFrame(second * 30)
+		end
+		local events = {}
+		for _, delivery in ipairs(delivered) do
+			local list = table.ensureTable(events, delivery.clientID)
+			for _, event in ipairs(delivery.message.events or {}) do
+				list[#list + 1] = event.event
+			end
+		end
+		return events
+	end
+
+	before_each(function()
+		seats = { { seatID = 1, teamID = RED, clientID = 51 }, { seatID = 2, teamID = BLUE, clientID = 52 } }
+		requests, delivered, idle, given = {}, {}, {}, {}
+		players = { [0] = { spectator = false, team = HUMAN_TEAM } }
+		units = {
+			[11] = { team = RED, def = BUILDER, seenBy = {} },
+			[12] = { team = RED, def = TANK, seenBy = { [BLUE] = true } },
+			[21] = { team = BLUE, def = TANK, seenBy = {} },
+			[31] = { team = GAIA, def = TANK, seenBy = { [RED] = true } },
+		}
+	end)
+
+	describe("in unsynced code", function()
+		it("answers each request as the client's team, with a result or a reason", function()
+			start(false)
+			for id, method in ipairs({ "get_summary", "fail", "explode", "missing" }) do
+				requests[id] = { clientID = 52, teamID = BLUE, id = id, method = method, params = {} }
+			end
+			gadget:Update()
+			local summary = { team_id = BLUE, readAs = BLUE }
+			assert.same({
+				clientID = 52,
+				message = { type = "response", id = 1, ok = true, result = summary },
+			}, delivered[1])
+			assert.equal("Not visible", delivered[2].message.error)
+			for i = 2, 4 do
+				assert.equal(i, delivered[i].message.id)
+				assert.is_false(delivered[i].message.ok)
+				assert.is_string(delivered[i].message.error)
+			end
+		end)
+
+		it("shows nothing of a team the player has no right to, whatever LuaUI asks", function()
+			local function isRefused(teamID)
+				start(false)
+				seats = { { seatID = 1, teamID = teamID, clientID = 51 } }
+				requests = { { clientID = 51, teamID = teamID, id = 1, method = "get_summary", params = {} } }
+				gadget:Update()
+				return not table.remove(delivered).message.ok
+			end
+			assert.is_false(isRefused(HUMAN_TEAM))
+			assert.is_false(isRefused(RED))
+			assert.is_true(isRefused(GAIA))
+			players[0].spectator = true
+			assert.is_true(isRefused(HUMAN_TEAM))
+			assert.is_false(isRefused(RED))
+			players[1] = { spectator = false, team = 5 }
+			assert.is_true(isRefused(RED))
+		end)
+
+		it("listens to the game only while a client has a team", function()
+			seats = {}
+			start(false)
+			gadget:Update()
+			assert.is_false(callins.UnitDamaged)
+			seats = { { seatID = 1, teamID = RED, clientID = 51 } }
+			gadget:Update()
+			assert.is_true(callins.UnitDamaged)
+			seats = nil -- LuaUI is gone
+			gadget:Update()
+			assert.is_false(callins.UnitDamaged)
+		end)
+
+		it("tells each team only its own events, and those of enemies that it sees", function()
+			start(false)
+			gadget:Update()
+			gadget:UnitDamaged(12, TANK, RED)
+			gadget:UnitFinished(21, TANK, BLUE)
+			gadget:UnitDestroyed(12, TANK, RED)
+			gadget:UnitDestroyed(21, TANK, BLUE)
+			gadget:UnitEnteredLos(12, RED, BLUE + 10, TANK)
+			gadget:UnitEnteredLos(31, GAIA, RED + 10, TANK)
+			assert.same({
+				[51] = { "under_attack", "unit_destroyed" },
+				[52] = { "unit_finished", "enemy_destroyed", "unit_destroyed", "enemy_spotted" },
+			}, eventsByClient())
+		end)
+
+		it("reports a builder that runs out of orders once", function()
+			start(false)
+			gadget:Update()
+			idle[11] = true
+			local events = eventsByClient()
+			assert.same({ "unit_idle" }, events[51])
+			assert.same({}, events[52])
+		end)
+
+		it("starts afresh for a new seat on the same team", function()
+			start(false)
+			gadget:Update()
+			gadget:UnitDamaged(12, TANK, RED)
+			seats = { { seatID = 3, teamID = RED, clientID = 53 } }
+			gadget:Update()
+			assert.same({ [53] = {} }, eventsByClient())
+			assert.equal(3, delivered[1].seatID)
+		end)
+
+		it("tells the end of the game once to each team, at once", function()
+			start(false)
+			gadget:Update()
+			gadget:TeamDied(RED)
+			gadget:GameOver({ BLUE + 10 })
+			assert.equal(2, #delivered)
+			assert.is_false(delivered[1].message.events[1].won)
+			assert.is_true(delivered[2].message.events[1].won)
+			assert.equal(BLUE, delivered[2].message.summary.readAs)
+		end)
+	end)
+
+	describe("in synced code", function()
+		local function send(playerID, message)
+			gadget:RecvLuaMsg(message, playerID)
+			return table.remove(given)
+		end
+
+		before_each(function()
+			start(true)
+		end)
+
+		it("gives an order to the units that the team still has", function()
+			assert.same({ { 11, 12 }, 10, { 1, 2, 3 }, { "shift" } }, send(0, "mcp_order|1|10|shift|11,12,21,99|1,2,3"))
+			assert.is_nil(send(0, "mcp_order|1|10|shift|21|1,2,3"))
+		end)
+
+		it("takes orders only from the player who runs the team, in a game without other players", function()
+			assert.is_nil(send(0, "mcp_order|3|10||31|1,2,3"))
+			players[1] = { spectator = true, team = 0 }
+			assert.is_nil(send(1, "mcp_order|1|10||11|1,2,3"))
+			assert.is_table(send(0, "mcp_order|1|10||11|1,2,3"))
+			players[1].spectator = false
+			assert.is_nil(send(0, "mcp_order|1|10||11|1,2,3"))
+		end)
+
+		it("leaves the messages of others alone", function()
+			assert.is_false(gadget:RecvLuaMsg("something else", 0))
+		end)
+	end)
+end)

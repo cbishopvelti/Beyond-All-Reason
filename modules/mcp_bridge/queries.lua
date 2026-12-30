@@ -1,7 +1,9 @@
 -- Read-only methods of the MCP bridge. README.md in this folder specifies the params and results.
--- Everything is read through LuaUI, which knows only what the local player may see.
+-- Runs in the gadget's unsynced half, inside CallAsTeam, so the engine tells only what the team may see.
+-- What only LuaUI knows comes from the Mcp* functions that widgets/api_mcp_bridge.lua registers.
 
 local buildSites = require("modules/mcp_bridge/build_sites")
+local teams = require("modules/mcp_bridge/teams")
 local unitBlocking = require("common/unitBlocking")
 local unitIdleStates = require("modules/unit_idle_states")
 local unitKinds = require("modules/mcp_bridge/unit_kinds")
@@ -21,6 +23,8 @@ local KINDS = { builder = true, factory = true, combat = true, building = true, 
 
 -- `visible_enemies` counts the ones known only from radar under this key.
 local UNKNOWN_UNIT = "unknown"
+
+local SPOTS_UNKNOWN = "Metal and geothermal spots are not known yet. Try again in a moment"
 
 local ORDER_NAMES = {
 	[CMD.MOVE] = "move",
@@ -95,37 +99,21 @@ local function round(value)
 	return math.floor(value * 100 + 0.5) / 100
 end
 
+---@param ownTeamID TeamID
 ---@param teamID TeamID
 ---@return "self"|"ally"|"enemy"
-local function getRelation(teamID)
-	local myTeamID = Spring.GetMyTeamID()
-	if teamID == myTeamID then
+local function getRelation(ownTeamID, teamID)
+	if teamID == ownTeamID then
 		return "self"
 	end
-	return Spring.AreTeamsAllied(myTeamID, teamID) and "ally" or "enemy"
-end
-
----@param teamID TeamID
----@return string
-local function getFaction(teamID)
-	-- An enemy's start unit is hidden, which leaves the side it chose in the lobby.
-	local startUnit = Spring.GetTeamRulesParam(teamID, "startUnit")
-	local startUnitDef = startUnit and UnitDefs[tonumber(startUnit)]
-	if startUnitDef then
-		for _, side in ipairs(Spring.GetSideData()) do
-			if side.startUnit == startUnitDef.name then
-				return side.sideName:lower()
-			end
-		end
-	end
-	return (select(5, Spring.GetTeamInfo(teamID, false)) or ""):lower()
+	return Spring.AreTeamsAllied(ownTeamID, teamID) and "ally" or "enemy"
 end
 
 ---@param unitDefID UnitDefID
----@return string
-local function getTitle(unitDefID)
-	local unitDef = UnitDefs[unitDefID]
-	return unitDef.translatedHumanName or unitDef.humanName or unitDef.name
+---@return string title
+---@return string description
+local function getText(unitDefID)
+	return Script.LuaUI.McpGetUnitText(unitDefID)
 end
 
 ---@param unitDef UnitDef
@@ -303,7 +291,7 @@ end
 
 ---@param unitID UnitID
 ---@param isFactory boolean
----@return table[]? orders nil when the player may not see them
+---@return table[]? orders nil when the team may not see them
 local function getOrders(unitID, isFactory)
 	local queue = isFactory and spGetFactoryCommands(unitID, -1) or Spring.GetUnitCommands(unitID, -1)
 	if not queue then
@@ -325,9 +313,10 @@ end
 --------------------------------------------------------------------------------
 -- Units -----------------------------------------------------------------------
 
+---@param ownTeamID TeamID
 ---@param unitID UnitID
 ---@return table
-local function describeUnit(unitID)
+local function describeUnit(ownTeamID, unitID)
 	local teamID = spGetUnitTeam(unitID)
 	local unitDefID = spGetUnitDefID(unitID)
 	local x, _, z = spGetUnitPosition(unitID)
@@ -344,22 +333,23 @@ local function describeUnit(unitID)
 	if buildProgress and buildProgress < 1 then
 		row.build_progress = round(buildProgress)
 	end
-	if teamID == Spring.GetMyTeamID() then
+	if teamID == ownTeamID then
 		row.order = getCurrentOrder(unitID, getKind(unitDefID) == "factory")
 	end
 	return row
 end
 
+---@param ownTeamID TeamID
 ---@param scope string
 ---@return UnitID[]
-local function getUnitsInScope(scope)
+local function getUnitsInScope(ownTeamID, scope)
 	if scope == "own" then
-		return Spring.GetTeamUnits(Spring.GetMyTeamID())
+		return Spring.GetTeamUnits(ownTeamID)
 	end
 	local gaiaTeamID = Spring.GetGaiaTeamID()
 	local isInScope = {} ---@type table<TeamID, boolean>
 	for _, teamID in ipairs(Spring.GetTeamList()) do
-		isInScope[teamID] = teamID ~= gaiaTeamID and getRelation(teamID) == scope
+		isInScope[teamID] = teamID ~= gaiaTeamID and getRelation(ownTeamID, teamID) == scope
 	end
 	local units = {}
 	for _, unitID in ipairs(Spring.GetAllUnits()) do
@@ -436,15 +426,15 @@ end
 ---@return number?
 local function getMetalMake(unitDef)
 	if unitDef.extractsMetal > 0 then
-		local spots = WG.resource_spot_finder and WG.resource_spot_finder.metalSpotsList
-		if not spots or not spots[1] then
+		local spots = Script.LuaUI.McpGetSpots()
+		if not spots or not spots.metal[1] then
 			return nil
 		end
 		local worth = 0.0
-		for _, spot in ipairs(spots) do
+		for _, spot in ipairs(spots.metal) do
 			worth = worth + spot.worth
 		end
-		return worth / #spots * unitDef.extractsMetal
+		return worth / #spots.metal * unitDef.extractsMetal
 	end
 	local capacity = tonumber(unitDef.customParams.energyconv_capacity) or 0
 	local efficiency = tonumber(unitDef.customParams.energyconv_efficiency) or 0
@@ -469,18 +459,49 @@ end
 --------------------------------------------------------------------------------
 -- Build positions -------------------------------------------------------------
 
----@param x number
----@param z number
+---@class McpSpot
+---@field x number
+---@field z number
+---@field worth number? metal spots only
+
+---@param unitDef UnitDef
+---@param isMetal boolean
 ---@return boolean
-local function isHidden(x, z)
-	local shroud = WG.shroud
-	return shroud ~= nil and shroud.active and shroud.isHidden(x, z)
+local function isExtractor(unitDef, isMetal)
+	if isMetal then
+		return unitDef.extractsMetal > 0
+	end
+	return unitDef.customParams.geothermal ~= nil
 end
 
+---@param spot McpSpot
+---@param isMetal boolean
+---@return UnitID? unitID
+local function getSpotOccupant(spot, isMetal)
+	for _, unitID in ipairs(Spring.GetUnitsInCylinder(spot.x, spot.z, Game.extractorRadius)) do
+		local unitDefID = spGetUnitDefID(unitID)
+		if unitDefID and isExtractor(UnitDefs[unitDefID], isMetal) then
+			return unitID
+		end
+	end
+end
+
+---Whether the new extractor may take over from the one on the spot. The game reclaims the old one.
+---@param teamID TeamID
+---@param occupantID UnitID
+---@param unitDef UnitDef
+---@return boolean
+local function isUpgrade(teamID, occupantID, unitDef)
+	return getRelation(teamID, spGetUnitTeam(occupantID)) ~= "enemy"
+		and not spGetUnitIsBeingBuilt(occupantID)
+		and getTechLevel(unitDef) > getTechLevel(UnitDefs[spGetUnitDefID(occupantID)])
+end
+
+---@param teamID TeamID
 ---@return McpBuildSite[]
-local function getTeamBuildSites()
+local function getTeamBuildSites(teamID)
 	local builders = {}
-	for _, unitID in ipairs(Spring.GetTeamUnits(Spring.GetMyTeamID())) do
+	for _, unitID in ipairs(Spring.GetTeamUnits(teamID)) do
 		local unitDefID = spGetUnitDefID(unitID)
 		if unitDefID and getKind(unitDefID) == "builder" then
 			builders[#builders + 1] = unitID
@@ -489,55 +510,73 @@ local function getTeamBuildSites()
 	return buildSites.GetQueued(builders)
 end
 
+---@param queued McpBuildSite[]
 ---@param unitDefID UnitDefID
----@param spots table[]
+---@param x number on the build grid
+---@param z number
+---@param facing integer
+---@return boolean
+local function canBuildAt(queued, unitDefID, x, z, facing)
+	return Spring.TestBuildOrder(unitDefID, x, Spring.GetGroundHeight(x, z), z, facing) ~= 0
+		and not buildSites.FindOverlap(queued, { defID = unitDefID, x = x, z = z, facing = facing })
+end
+
+---@param teamID TeamID
+---@param unitDefID UnitDefID
+---@param spots McpSpot[]
+---@param isMetal boolean
 ---@param area MCPArea
 ---@param facing integer
 ---@return { x: number, z: number }?
-local function findSpotPosition(unitDefID, spots, area, facing)
-	local bestSpot, bestDistance = nil, area.radius * area.radius
-	local queued = getTeamBuildSites()
-	for _, spot in ipairs(spots) do
+local function findSpotPosition(teamID, unitDefID, spots, isMetal, area, facing)
+	local best, bestDistance = nil, area.radius * area.radius
+	local queued = getTeamBuildSites(teamID)
+	for index, spot in ipairs(spots) do
 		local distance = math.distance2dSquared(spot.x, spot.z, area.x, area.z)
 		if distance <= bestDistance then
-			local positions = WG.resource_spot_builder.GetExtractorBuildOptions(spot, unitDefID, facing)
-			local position = math.getClosestPosition(spot.x, spot.z, positions)
-			if
-				position
-				and not buildSites.FindOverlap(
-					queued,
-					{ defID = unitDefID, x = position.x, z = position.z, facing = facing }
-				)
-			then
-				bestSpot, bestDistance = position, distance
+			local positions
+			local occupantID = getSpotOccupant(spot, isMetal)
+			if not occupantID then
+				positions = Script.LuaUI.McpGetSpotPositions(isMetal, index, unitDefID, facing)
+			elseif isUpgrade(teamID, occupantID, UnitDefs[unitDefID]) then
+				local x, _, z = spGetUnitPosition(occupantID)
+				positions = { { x = x, z = z } }
+			end
+			local legal = {}
+			for _, position in ipairs(positions or {}) do
+				if canBuildAt(queued, unitDefID, position.x, position.z, facing) then
+					legal[#legal + 1] = position
+				end
+			end
+			if legal[1] then
+				best, bestDistance = math.getClosestPosition(spot.x, spot.z, legal), distance
 			end
 		end
 	end
-	return bestSpot
+	return best
 end
 
----Walks square rings outwards. Spring.ClosestBuildPos would be faster, but it gives away units the player cannot see.
+---Walks square rings outwards. Spring.ClosestBuildPos would be faster, but it gives away units the team cannot see.
+---@param teamID TeamID
 ---@param unitDefID UnitDefID
 ---@param area MCPArea
 ---@param facing integer
 ---@return { x: number, z: number }?
-local function findOpenPosition(unitDefID, area, facing)
+local function findOpenPosition(teamID, unitDefID, area, facing)
 	local best, bestDistance = nil, area.radius * area.radius
-	local queued = getTeamBuildSites()
+	local queued = getTeamBuildSites(teamID)
 
 	local function try(offsetX, offsetZ)
 		local x, z = area.x + offsetX, area.z + offsetZ
 		if x < 0 or z < 0 or x > Game.mapSizeX or z > Game.mapSizeZ then
 			return
 		end
-		local buildX, buildY, buildZ = Spring.Pos2BuildPos(unitDefID, x, Spring.GetGroundHeight(x, z), z, facing)
+		local buildX, _, buildZ = Spring.Pos2BuildPos(unitDefID, x, Spring.GetGroundHeight(x, z), z, facing)
 		local distance = math.distance2dSquared(buildX, buildZ, area.x, area.z)
 		if
 			distance <= bestDistance
 			and (not best or distance < bestDistance)
-			and not isHidden(buildX, buildZ)
-			and Spring.TestBuildOrder(unitDefID, buildX, buildY, buildZ, facing) ~= 0
-			and not buildSites.FindOverlap(queued, { defID = unitDefID, x = buildX, z = buildZ, facing = facing })
+			and canBuildAt(queued, unitDefID, buildX, buildZ, facing)
 		then
 			best, bestDistance = { x = buildX, z = buildZ }, distance
 		end
@@ -567,8 +606,10 @@ end
 --------------------------------------------------------------------------------
 -- Methods ---------------------------------------------------------------------
 
+---@type table<string, fun(teamID: TeamID, params: table): table?, string?>
 local queries = {}
 
+---@param teamID TeamID
 ---@param resource "metal"|"energy"
 ---@return table
 local function describeResource(teamID, resource)
@@ -582,8 +623,7 @@ local function describeResource(teamID, resource)
 	}
 end
 
-function queries.get_summary()
-	local teamID = Spring.GetMyTeamID()
+function queries.get_summary(teamID)
 	local ownUnits, visibleEnemies = {}, {}
 	local idleBuilders, idleFactories = {}, {}
 	local underConstruction = 0
@@ -602,7 +642,7 @@ function queries.get_summary()
 		end
 	end
 
-	for _, unitID in ipairs(getUnitsInScope("enemy")) do
+	for _, unitID in ipairs(getUnitsInScope(teamID, "enemy")) do
 		local unitDefID = spGetUnitDefID(unitID)
 		local name = unitDefID and UnitDefs[unitDefID].name or UNKNOWN_UNIT
 		visibleEnemies[name] = (visibleEnemies[name] or 0) + 1
@@ -619,7 +659,7 @@ function queries.get_summary()
 		started = frame > 0,
 		over = Spring.IsGameOver(),
 		team_id = teamID,
-		faction = getFaction(teamID),
+		faction = teams.GetFaction(teamID),
 		metal = describeResource(teamID, "metal"),
 		energy = describeResource(teamID, "energy"),
 		own_units = ownUnits,
@@ -631,13 +671,15 @@ function queries.get_summary()
 	}
 end
 
----@param spots table[]|false|nil
+---@param teamID TeamID
+---@param spots McpSpot[]
+---@param isMetal boolean
 ---@return table[]
-local function describeSpots(spots)
+local function describeSpots(teamID, spots, isMetal)
 	local rows = {}
-	for i, spot in ipairs(spots or {}) do
-		local extractorID = WG.resource_spot_builder and WG.resource_spot_builder.SpotHasExtractor(spot)
-		local relation = extractorID and getRelation(spGetUnitTeam(extractorID))
+	for i, spot in ipairs(spots) do
+		local occupantID = getSpotOccupant(spot, isMetal)
+		local relation = occupantID and getRelation(teamID, spGetUnitTeam(occupantID))
 		rows[i] = {
 			x = round(spot.x),
 			z = round(spot.z),
@@ -647,13 +689,13 @@ local function describeSpots(spots)
 	return rows
 end
 
-function queries.get_map()
-	local finder = WG.resource_spot_finder
-	if not finder then
-		return nil, "Metal and geothermal spots are not known yet. Try again in a moment"
+function queries.get_map(teamID)
+	local spots = Script.LuaUI.McpGetSpots()
+	if not spots then
+		return nil, SPOTS_UNKNOWN
 	end
 	local _, _, minGround, maxGround = Spring.GetGroundExtremes()
-	local startX, _, startZ = Spring.GetTeamStartPosition(Spring.GetMyTeamID())
+	local startX, _, startZ = Spring.GetTeamStartPosition(teamID)
 	local hasStart = startX and startX > 0 and startZ > 0
 	return {
 		name = Game.mapName,
@@ -666,41 +708,34 @@ function queries.get_map()
 		wind_max = round(Game.windMax),
 		tidal = round(Game.tidal),
 		start_position = hasStart and { x = round(startX), z = round(startZ) } or nil,
-		metal_map = finder.isMetalMap or nil,
-		metal_spots = describeSpots(finder.metalSpotsList),
-		geo_spots = describeSpots(finder.geoSpotsList),
+		metal_map = spots.isMetalMap or nil,
+		metal_spots = describeSpots(teamID, spots.metal, true),
+		geo_spots = describeSpots(teamID, spots.geo, false),
 	}
 end
 
-function queries.list_teams()
+function queries.list_teams(ownTeamID)
 	local gaiaTeamID = Spring.GetGaiaTeamID()
-	local teams = {}
+	local rows = {}
 	for _, teamID in ipairs(Spring.GetTeamList()) do
 		if teamID ~= gaiaTeamID then
-			local _, leader, isDead, hasAI, _, allyTeamID = Spring.GetTeamInfo(teamID, false)
+			local _, _, isDead, hasAI, _, allyTeamID = Spring.GetTeamInfo(teamID, false)
 			local luaAI = Spring.GetTeamLuaAI(teamID)
-			local isAI = hasAI or (luaAI ~= nil and luaAI ~= "")
-			local name
-			if isAI then
-				name = Spring.GetGameRulesParam("ainame_" .. teamID) or select(4, Spring.GetAIInfo(teamID)) or luaAI
-			elseif leader and leader >= 0 then
-				name = Spring.GetPlayerInfo(leader, false)
-			end
-			teams[#teams + 1] = {
+			rows[#rows + 1] = {
 				team_id = teamID,
 				ally_team_id = allyTeamID,
-				relation = getRelation(teamID),
-				faction = getFaction(teamID),
-				is_ai = isAI,
+				relation = getRelation(ownTeamID, teamID),
+				faction = teams.GetFaction(teamID),
+				is_ai = hasAI or (luaAI ~= nil and luaAI ~= ""),
 				dead = isDead,
-				name = name,
+				name = teams.GetName(teamID),
 			}
 		end
 	end
-	return { teams = teams }
+	return { teams = rows }
 end
 
-function queries.list_units(params)
+function queries.list_units(teamID, params)
 	local scope, scopeError = readChoice(params, "scope", SCOPES, "own")
 	local kind, kindError = readChoice(params, "kind", KINDS)
 	local limit, limitError = readNumber(params, "limit", LIST_UNITS_LIMIT, 1, LIST_UNITS_LIMIT_MAX)
@@ -715,7 +750,7 @@ function queries.list_units(params)
 	end
 
 	local matches = {}
-	for _, unitID in ipairs(getUnitsInScope(scope)) do
+	for _, unitID in ipairs(getUnitsInScope(teamID, scope)) do
 		local unitDefID = spGetUnitDefID(unitID)
 		if
 			(not filterDefID or unitDefID == filterDefID)
@@ -725,26 +760,28 @@ function queries.list_units(params)
 		end
 	end
 	matches = selectInArea(matches, area, spGetUnitPosition)
-	local units, truncated = describeUpTo(matches, limit, describeUnit)
+	local units, truncated = describeUpTo(matches, limit, function(unitID)
+		return describeUnit(teamID, unitID)
+	end)
 	return { units = units, total = #matches, truncated = truncated }
 end
 
-function queries.get_unit(params)
+function queries.get_unit(teamID, params)
 	local unitID, err = readVisibleUnit(params)
 	if not unitID then
 		return nil, err
 	end
 
-	local unit = describeUnit(unitID)
+	local unit = describeUnit(teamID, unitID)
 	local unitDefID = spGetUnitDefID(unitID)
 	if not unitDefID then
 		return unit
 	end
-	unit.title = getTitle(unitDefID)
+	unit.title = getText(unitDefID)
 	local _, maxHealth = spGetUnitHealth(unitID)
 	unit.max_health = maxHealth and round(maxHealth)
 
-	local relation = getRelation(unit.team_id)
+	local relation = getRelation(teamID, unit.team_id)
 	if relation == "enemy" then
 		return unit
 	end
@@ -761,7 +798,7 @@ function queries.get_unit(params)
 	return unit
 end
 
-function queries.get_unit_type(params)
+function queries.get_unit_type(_teamID, params)
 	local unitDefID, err = readUnitType(params)
 	if not unitDefID then
 		return nil, err
@@ -769,10 +806,11 @@ function queries.get_unit_type(params)
 
 	local unitDef = UnitDefs[unitDefID]
 	local metalMake = getMetalMake(unitDef)
+	local title, description = getText(unitDefID)
 	return {
 		name = unitDef.name,
-		title = getTitle(unitDefID),
-		description = unitDef.translatedTooltip or unitDef.tooltip,
+		title = title,
+		description = description,
 		metal_cost = round(unitDef.metalCost),
 		energy_cost = round(unitDef.energyCost),
 		build_time = round(unitDef.buildTime),
@@ -794,13 +832,13 @@ function queries.get_unit_type(params)
 	}
 end
 
-function queries.list_build_options(params)
+function queries.list_build_options(teamID, params)
 	local unitID, err = readVisibleUnit(params)
 	if not unitID then
 		return nil, err
 	end
-	local teamID, unitDefID = spGetUnitTeam(unitID), spGetUnitDefID(unitID)
-	if teamID ~= Spring.GetMyTeamID() then
+	local unitDefID = spGetUnitDefID(unitID)
+	if spGetUnitTeam(unitID) ~= teamID then
 		return nil, ("Unit %d is not yours. get_unit_type lists what a unit type builds"):format(unitID)
 	elseif not UnitDefs[unitDefID].buildOptions[1] then
 		return nil, ("Unit %d (%s) cannot build anything"):format(unitID, UnitDefs[unitDefID].name)
@@ -811,7 +849,7 @@ function queries.list_build_options(params)
 		local optionDef = UnitDefs[optionDefID]
 		options[i] = {
 			name = optionDef.name,
-			title = getTitle(optionDefID),
+			title = getText(optionDefID) --[[@as string]],
 			kind = getKind(optionDefID),
 			metal_cost = round(optionDef.metalCost),
 			energy_cost = round(optionDef.energyCost),
@@ -821,7 +859,7 @@ function queries.list_build_options(params)
 	return { options = options }
 end
 
-function queries.find_build_position(params)
+function queries.find_build_position(teamID, params)
 	local unitDefID, nameError = readUnitType(params)
 	local radius, radiusError = readNumber(params, "radius", BUILD_RADIUS, 0, BUILD_RADIUS_MAX)
 	local facing, facingError = readNumber(params, "facing", 0, 0)
@@ -839,18 +877,17 @@ function queries.find_build_position(params)
 		return nil, ("%s is not a building. Factories produce it"):format(unitDef.name)
 	end
 
-	local finder, spotBuilder = WG.resource_spot_finder, WG.resource_spot_builder
-	if not finder or not spotBuilder then
-		return nil, "Metal and geothermal spots are not known yet. Try again in a moment"
+	local spots = Script.LuaUI.McpGetSpots()
+	if not spots then
+		return nil, SPOTS_UNKNOWN
 	end
-	local isExtractor = spotBuilder.GetMexBuildings()[unitDefID] and not finder.isMetalMap
-	local isGeothermal = spotBuilder.GetGeoBuildings()[unitDefID]
 	local position
-	if isExtractor or isGeothermal then
-		local spots = isExtractor and finder.metalSpotsList or finder.geoSpotsList
-		position = findSpotPosition(unitDefID, spots, area, facing)
+	if isExtractor(unitDef, true) and not spots.isMetalMap then
+		position = findSpotPosition(teamID, unitDefID, spots.metal, true, area, facing)
+	elseif isExtractor(unitDef, false) then
+		position = findSpotPosition(teamID, unitDefID, spots.geo, false, area, facing)
 	else
-		position = findOpenPosition(unitDefID, area, facing)
+		position = findOpenPosition(teamID, unitDefID, area, facing)
 	end
 	if not position then
 		return nil,
@@ -887,19 +924,18 @@ local function describeFeature(featureID)
 	}
 end
 
-function queries.list_features(params)
+function queries.list_features(_teamID, params)
 	local limit, limitError = readNumber(params, "limit", LIST_FEATURES_LIMIT, 1, LIST_FEATURES_LIMIT_MAX)
 	local area, areaError = readArea(params)
 	if limitError or areaError then
 		return nil, limitError or areaError
 	end
 
-	local shroud = WG.shroud
 	local matches = {}
 	for _, featureID in ipairs(Spring.GetAllFeatures()) do
 		local metal, _, energy = Spring.GetFeatureResources(featureID)
 		local isUseful = (metal or 0) > 0 or (energy or 0) > 0 or getResurrectable(featureID)
-		if isUseful and not (shroud and shroud.isFeatureHidden(featureID)) then
+		if isUseful then
 			matches[#matches + 1] = featureID
 		end
 	end

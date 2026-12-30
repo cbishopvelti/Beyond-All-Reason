@@ -1,4 +1,4 @@
--- Where the team's builders have buildings queued. Queueing a building that overlaps one already in the same queue
+-- Where builders have buildings queued. Queueing a building that overlaps one already in the same queue
 -- makes the engine cancel the queued one, so the LLM must not be led into it.
 
 local getFootprintSize = BAR.Utilities.GetFootprintSize
@@ -11,9 +11,9 @@ local CONFIRM_SECONDS = 3 -- an order takes a moment to travel to the simulation
 ---@field z number
 ---@field facing integer
 
--- in WG because every file that includes this one gets its own copy
+-- in GG because every file that includes this one gets its own copy
 ---@type table<UnitID, { site: McpBuildSite, expires: integer }[]>
-local unconfirmed = table.ensureTable(WG, "mcpUnconfirmedBuildSites")
+local unconfirmed = table.ensureTable(GG, "mcpUnconfirmedBuildSites")
 
 ---@param unitID UnitID
 ---@param sites McpBuildSite[] receives the unit's sites
