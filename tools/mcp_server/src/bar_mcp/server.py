@@ -12,7 +12,7 @@ import time
 from importlib.metadata import version
 from typing import Any
 
-import mcp.types as types
+from mcp import types
 from mcp.server.context import CallNext, HandlerResult, ServerRequestContext
 from mcp.server.lowlevel import NotificationOptions, Server
 from mcp.server.stdio import stdio_server

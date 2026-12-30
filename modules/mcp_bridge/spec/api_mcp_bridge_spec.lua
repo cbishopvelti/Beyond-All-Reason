@@ -85,7 +85,6 @@ describe("MCP Bridge widget", function()
 				GetTeamInfo = function(teamID)
 					return teamID, 0, dead[teamID] or false, luaAIs[teamID] ~= nil, "Cortex", teamID
 				end,
-				GetTeamRulesParam = function() end,
 				GetGameRulesParam = function(name)
 					return ({ ainame_1 = "Red", ainame_2 = "Blue", GameID = GAME_ID })[name]
 				end,
@@ -144,7 +143,7 @@ describe("MCP Bridge widget", function()
 	describe("handing out teams", function()
 		it("gives each client an MCPAI team, and leaves the player's own to the player", function()
 			start()
-			assert.same({ type = "seat", team_id = RED, team_name = "Red", faction = "cortex" }, (connect(1)))
+			assert.same({ type = "seat", team_id = RED, team_name = "Red" }, (connect(1)))
 			assert.equal(BLUE, connect(2).team_id)
 			local seat = connect(3)
 			assert.is_nil(seat.team_id)

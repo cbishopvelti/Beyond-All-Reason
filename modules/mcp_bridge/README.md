@@ -21,9 +21,12 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 | `widgets/gui_mcp_panel.lua` | The panel that shows and changes who plays which team |
 | `listener.lua` | The TCP listener |
 | `seats.lua` | Which client plays which team |
+| `teams.lua` | Which teams may be played, their names and factions |
 | `gadgets/api_mcp_bridge.lua` | The gadget: runs methods as a team, records events, gives checked orders in synced code |
 | `queries.lua` | Read-only methods |
 | `orders.lua` | Methods that act |
+| `order_message.lua` | An order on its way from unsynced to synced code |
+| `game_speed.lua` | `set_game_speed`, which the widget runs itself |
 | `unit_kinds.lua` | Sorts unit types into kinds, and tells which need orders |
 | `build_sites.lua` | Where buildings are queued, so that new ones do not cancel them |
 | `updates.lua` | When an update is sent, and the events it carries |
@@ -56,7 +59,7 @@ to that one port, and each tries again every 2 seconds while there is no game.
 ### Connecting
 
 The server speaks first. The widget answers `welcome`, or `rejected` and closes. A first line that is not a valid
-`hello` closes the connection.
+`hello` closes the connection, which also keeps web pages out: a browser can reach the port, but begins with HTTP.
 
 ```json
 {"type":"hello","protocol":2,"name":"claude-code","previous":{"game_id":"ab12","team_id":1}}
@@ -72,7 +75,7 @@ Follows every `welcome`, and comes again whenever the player changes the client'
 has no team, and `reason` says why.
 
 ```json
-{"type":"seat","team_id":1,"team_name":"Red","faction":"cortex"}
+{"type":"seat","team_id":1,"team_name":"Red"}
 {"type":"seat","reason":"The player has not given you a team yet"}
 ```
 
@@ -113,7 +116,7 @@ the same area merge until they are sent, and `count` says how many there were.
 | `unit_idle` | `unit_id`, `name`, `x`, `z`: a builder or factory with an empty queue. Left out if it has orders again |
 | `under_attack` | `x`, `z`, `count`, `names`: own units damaged near a point |
 | `enemy_spotted` | `unit_id`, `name`, `x`, `z`, `count` |
-| `enemy_destroyed` | `unit_id`, `name`, `x`, `z`, `count`: only when the player could see it |
+| `enemy_destroyed` | `unit_id`, `name`, `x`, `z`, `count`: only when the team could see it |
 | `resource_low` | `resource`: `metal` or `energy` has run out |
 | `resource_full` | `resource`: storage is full and income is wasted |
 
@@ -138,7 +141,7 @@ turrets find their own work, so they are never reported idle.
 | `get_map` | | `name`, `width`, `height`, `min_ground`, `max_ground`, `water` (boolean), `wind_min`, `wind_max`, `tidal`, `start_position` (`x`, `z`), `metal_map` (true where metal is everywhere, and `metal_spots` is empty), `metal_spots` and `geo_spots` (each a list of `x`, `z`, `occupied_by`: `own`, `ally`, `enemy` or absent) |
 | `list_teams` | | `teams`: `team_id`, `ally_team_id`, `relation` (`self`, `ally`, `enemy`), `faction`, `is_ai`, `dead`, `name` |
 | `list_units` | `scope` (`own`, `ally`, `enemy`; default `own`), `kind` (`builder`, `factory`, `combat`, `building`, `economy`), `name`, `x`, `z`, `radius`, `limit` (default 100, max 500) | `units`: `unit_id`, `name`, `team_id`, `x`, `z`, `health` (0 to 1), `build_progress` when unfinished, `order` (current command, own units only); `total`, `truncated`. An enemy known only from radar has `radar: true` and no `name` |
-| `get_unit` | `unit_id` | A `list_units` row plus `title`, `max_health`, `orders` (`command`, target or position), `build_options` (names), `fire_state`, `move_state`, `repeat`, as far as the player may see |
+| `get_unit` | `unit_id` | A `list_units` row plus `title`, `max_health`, `orders` (`command`, target or position), `build_options` (names), `fire_state`, `move_state`, `repeat`, as far as the team may see |
 | `get_unit_type` | `name` | `name`, `title`, `description`, `metal_cost`, `energy_cost`, `build_time`, `health`, `speed`, `sight`, `radar`, `build_power`, `build_range`, `metal_make`, `energy_make`, `max_range`, `dps` (without D-guns and paralyzers), `targets_air` (boolean), `kind`, `tech_level`, `footprint` (`x`, `z`), `build_options` |
 | `list_build_options` | `unit_id` | `options`: `name`, `title`, `kind`, `metal_cost`, `energy_cost`, `tech_level` |
 | `find_build_position` | `name`, `x`, `z`, `radius` (default 600, max 2000), `facing` (0 to 3, default 0) | `x`, `z`, `facing` of the nearest legal position that overlaps no building your builders have queued. Extractors go to the nearest free spot |

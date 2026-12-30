@@ -22,12 +22,12 @@ def update(*events, reason="schedule", time=0, dropped=0):
 
 
 def seat(team_id):
-    return {"type": "seat", "team_id": team_id, "team_name": f"Team {team_id}", "faction": "cortex"}
+    return {"type": "seat", "team_id": team_id, "team_name": f"Team {team_id}"}
 
 
 def told(team_id):
     """What the LLM reads about `seat(team_id)`."""
-    return {"team_id": team_id, "team_name": f"Team {team_id}", "faction": "cortex", "map": "Test"}
+    return {"team_id": team_id, "team_name": f"Team {team_id}", "map": "Test"}
 
 
 class FakeGame:

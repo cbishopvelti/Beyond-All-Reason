@@ -83,13 +83,7 @@ local function onSeatChanged(clientID, seat)
 	local client = clients[clientID]
 	if seat then
 		log(client.name .. " plays " .. getTeamName(seat.teamID))
-		local faction = Teams.GetFaction(seat.teamID)
-		send(clientID, {
-			type = "seat",
-			team_id = seat.teamID,
-			team_name = getTeamName(seat.teamID),
-			faction = faction ~= "random" and faction ~= "" and faction or nil,
-		})
+		send(clientID, { type = "seat", team_id = seat.teamID, team_name = getTeamName(seat.teamID) })
 	else
 		log(client.name .. " has no team")
 		send(clientID, { type = "seat", reason = client.isSettled and TEAM_TAKEN or NO_TEAM_FREE })

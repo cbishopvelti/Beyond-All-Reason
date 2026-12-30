@@ -50,7 +50,6 @@ class Seat:
     map: Any
     team_id: int
     team_name: Any
-    faction: Any
 
 
 class Inbox:
@@ -110,7 +109,7 @@ class Inbox:
             return {"reason": "seat", "seat": {"problem": self.no_seat_reason}}
         return {
             "reason": "seat",
-            "seat": {"team_id": seat.team_id, "team_name": seat.team_name, "faction": seat.faction, "map": seat.map},
+            "seat": {"team_id": seat.team_id, "team_name": seat.team_name, "map": seat.map},
         }
 
     def _note_filled(self) -> None:
@@ -231,7 +230,7 @@ class Game:
         logger.info("Playing team %s", team_id)
         self._previous = {"game_id": game_id, "team_id": team_id}
         self.inbox.set_seat(
-            Seat(game_id, self._welcome.get("map"), team_id, message.get("team_name"), message.get("faction"))
+            Seat(game_id, self._welcome.get("map"), team_id, message.get("team_name"))
         )
 
     def _answer(self, message: dict[str, Any]) -> None:
