@@ -241,10 +241,9 @@ class WaitForUpdate(Params):
 
     Returns at once if something happened since you last called. The first update has the `summary` that get_summary
     gives. Later ones have `changes`: what differs from the update before, with the new number of each type of unit that
-    changed. `expense` is only given when it is less than `pull`. `events` in one area are merged, with the place and time
-    of the first. An update has a `seat` when your team has changed. Call this
-    whenever you have nothing left to do, and keep calling it until a game_over event. If it times out, `problem` says
-    why you cannot play, if you cannot.
+    changed. `expense` is only given when it is less than `pull`. `events` in one area are merged, with the place and
+    time of the first. An update has a `seat` when your team has changed. Call this whenever you have nothing left to do,
+    and keep calling it until a game_over event. If it times out, `problem` says why you cannot play, if you cannot.
     """
 
     timeout_seconds: Annotated[

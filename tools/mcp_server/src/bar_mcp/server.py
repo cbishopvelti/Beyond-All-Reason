@@ -60,8 +60,8 @@ send one."""
 CHANNEL_INSTRUCTIONS = """\
 Updates about the game arrive on their own as <channel source="beyond-all-reason" reason="schedule|event|seat">, on \
 a schedule and when something happens. The body is JSON: `summary` is what get_summary gives, or `changes` what differs \
-from the update before, and `events` is everything since then. Act on each with the tools, then end your turn; the next update wakes you. \
-set_updates changes how often updates come and which events send one."""
+from the update before, and `events` is everything since then. Act on each with the tools, then end your turn; the \
+next update wakes you. set_updates changes how often updates come and which events send one."""
 
 
 def to_text(value: Any) -> str:
