@@ -220,17 +220,17 @@ describe("MCP Listener widget", function()
 		end)
 
 		it("tells the panel the codes from the lobby, and gives each team to whoever has its code", function()
-			chosenKeys = { [RED] = "K7QD", [BLUE] = "9f3a5c7e9f3a5c7e" }
-			modOptions = { mcp_player_client = "M4RT" }
+			chosenKeys = { [RED] = "4827", [BLUE] = "9f3a5c7e9f3a5c7e" }
+			modOptions = { mcp_player_client = "1605" }
 			start()
 			local codes = {}
 			for _, team in ipairs(bridge.GetTeams()) do
 				codes[team.teamID] = team.code
 			end
-			assert.are.same({ [OWN_TEAM] = "M4RT", [RED] = "K7QD" }, codes)
+			assert.are.same({ [OWN_TEAM] = "1605", [RED] = "4827" }, codes)
 			assert.is_nil(connect(1).team_id)
-			assert.are.equal(RED, connect(2, nil, "red", "K7QD").team_id)
-			assert.are.equal(OWN_TEAM, connect(3, nil, "help", "M4RT").team_id)
+			assert.are.equal(RED, connect(2, nil, "red", "4827").team_id)
+			assert.are.equal(OWN_TEAM, connect(3, nil, "help", "1605").team_id)
 		end)
 
 		it("shows no code where the player wants nobody", function()

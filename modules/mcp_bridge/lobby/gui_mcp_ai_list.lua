@@ -1,6 +1,6 @@
 -- An add-on for the BAR lobby, which is a program of its own: `bar-mcp --install-lobby` copies this file there, along
--- with the files it includes. It gives the player's own team and each AI over MCP a code, with which a client takes that
--- team, and shows it on their rows. It also lists the connected clients in the lobby's "Choose AI" window. The match reads
+-- with the files it includes. It gives the player and each AI over MCP a code of their own, with which one client takes
+-- that place, and shows it on their rows. It also lists the connected clients in the lobby's "Choose AI" window. The match reads
 -- the codes and picks from the AIs' options and from a mod option.
 
 local widget = widget ---@type Widget
@@ -51,13 +51,13 @@ local CODE_HELP = [[
 
 "%s"
 
-Use one chat for each code. This window says when the chat has joined.]]
+Each player or AI has its own code and its own chat. This window says when the chat has joined.]]
 local CONNECTED = [[
 "%s" is connected, and %s. You can start the match.
 
 If Claude has stopped waiting by then, tell it in the chat that the match has started.]]
 local OFFLINE = [[
-The chat picked for this team is not connected. It gets the team back when it joins again under its old name.]]
+The chat picked for this AI is not connected. It plays it again when it joins under its old name.]]
 local MOD_OPTION = "mcp_player_client"
 local SELECTOR_NAME = "mcpHelperSelector"
 local CODE_BUTTON_NAME = "mcpCodeButton"
@@ -286,7 +286,7 @@ local function fillConnectWindow()
 			parent = dialog,
 		})
 	end
-	addText(15, 30, 3, "Connect a chat to " .. (window.aiName or "your own team"))
+	addText(15, 30, 3, "Connect a chat to " .. (window.aiName or "your own player"))
 	if not clientName and Codes.IsCode(clientKey) then
 		local message = ClientSetup.GetMessage(clientKey)
 		addText(60, 40, 4, "Code: " .. clientKey)
@@ -305,7 +305,7 @@ local function fillConnectWindow()
 			end)
 		end)
 	else
-		local use = window.aiName and "plays this team" or "plays your team together with you"
+		local use = window.aiName and "plays this AI" or "commands your units together with you"
 		addText(60, 200, 2, clientName and CONNECTED:format(clientName, use) or OFFLINE)
 		addButton("0%", "50%", "Connect another chat", "option_button", function()
 			renewCode(window.aiName)
@@ -443,7 +443,7 @@ local function refresh(window)
 	for clientKey, name in pairs(getConnected()) do
 		order[ROW_PREFIX .. clientKey] = FIRST_POSITION
 		local button = buttons[clientKey]
-			or addRow(window, clientKey, "Connected over MCP. Plays this team in the match.")
+			or addRow(window, clientKey, "Connected over MCP. Plays as an AI of its own in the match.")
 		button.mcpName = name
 		local use = getUse(clientKey)
 		button:SetCaption(name .. (use ~= "" and use or " (MCP)"))
@@ -560,7 +560,7 @@ local function updateSelector()
 			itemHeight = 30,
 			maxDropDownHeight = 400,
 			objectOverrideFont = WG.Chobby.Configuration:GetFont(1),
-			tooltip = "The AI over MCP that plays your team together with you",
+			tooltip = "The chat that commands your units together with you",
 			OnSelect = {
 				function(_, index)
 					choose(index)
@@ -608,7 +608,7 @@ local function updateCodeButtons()
 					caption = caption,
 					classname = "button_small",
 					objectOverrideFont = WG.Chobby.Configuration:GetFont(1),
-					tooltip = "The chat that plays this team, or the code with which one can join",
+					tooltip = "The chat that plays this AI, or the code with which one can join",
 					OnMouseDown = { -- the row keeps a click from completing
 						function()
 							showConnect(aiName)

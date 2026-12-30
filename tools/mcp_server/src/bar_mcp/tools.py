@@ -7,7 +7,6 @@ against the game; the models give the LLM a schema and catch mistakes that need 
 from __future__ import annotations
 
 import inspect
-import re
 from typing import Annotated, Any, Literal
 
 from mcp.types import Tool, ToolAnnotations
@@ -40,8 +39,8 @@ Radius = Annotated[float, Field(gt=0, description="Elmos")]
 UnitName = Annotated[str, Field(description="Internal unit name, such as armcom")]
 Code = Annotated[
     str,
-    BeforeValidator(lambda code: re.sub(r"[\s-]", "", code).upper() if isinstance(code, str) else code),
-    Field(pattern="^[A-Z0-9]{4}$"),
+    BeforeValidator(lambda code: str(code).strip() if isinstance(code, str | int) else code),
+    Field(pattern="^[0-9]{4}$"),
 ]
 Facing = Annotated[int, Field(ge=0, le=3, description="0 south, 1 east, 2 north, 3 west. Default 0")]
 
@@ -384,7 +383,7 @@ class JoinWithCode(Params):
     You leave the team you had. After joining, wait for the match to start.
     """
 
-    code: Annotated[Code, Field(description="Four letters and digits, such as K7QD")]
+    code: Annotated[Code, Field(description="Four digits, such as 4827")]
 
 
 class WaitForUpdate(Params):

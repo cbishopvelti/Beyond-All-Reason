@@ -328,11 +328,11 @@ def test_any_tool_tells_of_a_new_team_once():
 def test_joining_with_a_code_takes_another_team():
     async def scenario():
         async with match() as (game, player, client):
-            assert "code" in await call(client, "join", code="K7")
-            asked = asyncio.create_task(call(client, "join", code="k7qd"))
+            assert "code" in await call(client, "join", code="48")
+            asked = asyncio.create_task(call(client, "join", code=" 4827"))
             assert await player.receive() is None
             again = await game.join(team_id=3)
-            assert again.hello["client_key"] == "K7QD" and "previous" not in again.hello
+            assert again.hello["client_key"] == "4827" and "previous" not in again.hello
             assert await asked == {"reason": "seat", "seat": told(3)}
 
     asyncio.run(scenario())

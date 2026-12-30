@@ -100,19 +100,19 @@ def test_a_code_is_for_one_player():
     async def scenario():
         game = await FakeGame.start()
         async with server_for(game.port) as client:
-            assert "code" in await call(client, "join", name="red", code="K7QDX")
-            result, first = await join(client, game, 1, name="red", code="k7-qd")
-            assert result["player"] == "red" and first.hello["client_key"] == "K7QD"
+            assert "code" in await call(client, "join", name="red", code="48271")
+            result, first = await join(client, game, 1, name="red", code=4827)
+            assert result["player"] == "red" and first.hello["client_key"] == "4827"
 
             # The chat forgets to pass `replaces`.
-            result, second = await join(client, game, 1, name="red", code="K7QD")
+            result, second = await join(client, game, 1, name="red", code="4827")
             assert result == {"player": "red 2", "reason": "seat", "seat": told(1)}
-            assert second.hello["client_key"] == "K7QD"
+            assert second.hello["client_key"] == "4827"
             assert await first.receive() is None
             assert "was used to join again" in await call(client, "get_summary", player="red")
 
-            _, other = await join(client, game, 2, name="blue", code="M4RT")
-            assert other.hello["client_key"] == "M4RT"
+            _, other = await join(client, game, 2, name="blue", code="1605")
+            assert other.hello["client_key"] == "1605"
         game.server.close()
 
     asyncio.run(scenario())
