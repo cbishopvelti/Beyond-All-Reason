@@ -13,6 +13,7 @@ FILES = {
     "client_names.lua": "mcp_bridge/client_names.lua",
     "codes.lua": "mcp_bridge/codes.lua",
     "client_setup.lua": "mcp_bridge/client_setup.lua",
+    "instructions.lua": "mcp_bridge/instructions.lua",
     "listener.lua": "mcp_bridge/listener.lua",
     "lobby/picks.lua": "mcp_bridge/picks.lua",
 }

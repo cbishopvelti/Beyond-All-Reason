@@ -11,6 +11,7 @@ describe("MCP AI List, the lobby add-on", function()
 	local codeButtons ---@type table<string, table> on the rows of AIs, by name
 	local dialog ---@type table? the window that is open
 	local clipboard ---@type string?
+	local settings = {} ---@type table<string, string>
 	local lobbyListeners ---@type table<string, function>
 	local gameName ---@type string empty in the menu
 
@@ -47,6 +48,7 @@ describe("MCP AI List, the lobby add-on", function()
 	before_each(function()
 		widget, listener, sent, rows, lobbyListeners, gameName = {}, nil, {}, {}, {}, ""
 		selector, dialog, clipboard, codeButtons = nil, nil, nil, {}
+		settings = {}
 		lobby = newLobby()
 		local AiListWindow = {
 			SetAllyTeam = function(self, allyTeam)
@@ -76,11 +78,15 @@ describe("MCP AI List, the lobby add-on", function()
 			UpdateFilters = function() end,
 			HideWindow = function() end,
 		}, { __index = AiListWindow })
+		local includedInstructions = {}
 		local setCaption = function(self, caption)
 			self.caption = caption
 		end
 		local function newControl(_, control)
 			control.SetCaption = setCaption
+			control.SetText = function(self, text)
+				self.text = text
+			end
 			if control.name == "mcpCodeButton" then
 				codeButtons[control.parent.user] = control
 			elseif control.parent and control.parent.shown then
@@ -108,6 +114,13 @@ describe("MCP AI List, the lobby add-on", function()
 					Image = { New = function() end },
 					Button = { New = newControl },
 					TextBox = { New = newControl },
+					EditBox = { New = newControl },
+					ScrollPanel = {
+						New = function(_, panel)
+							panel.shown = panel.parent.shown -- so that the rows count as the window's
+							return panel
+						end,
+					},
 					Window = {
 						New = function(_, window)
 							window.shown = {}
@@ -151,6 +164,7 @@ describe("MCP AI List, the lobby add-on", function()
 				["LuaMenu/mcp_bridge/client_names.lua"] = VFS.Include("modules/mcp_bridge/client_names.lua"),
 				["LuaMenu/mcp_bridge/codes.lua"] = VFS.Include("modules/mcp_bridge/codes.lua"),
 				["LuaMenu/mcp_bridge/client_setup.lua"] = VFS.Include("modules/mcp_bridge/client_setup.lua"),
+				["LuaMenu/mcp_bridge/instructions.lua"] = includedInstructions,
 				["LuaMenu/mcp_bridge/picks.lua"] = VFS.Include("modules/mcp_bridge/lobby/picks.lua"),
 				["LuaMenu/mcp_bridge/listener.lua"] = {
 					new = function(_, callbacks)
@@ -172,6 +186,12 @@ describe("MCP AI List, the lobby add-on", function()
 				},
 			},
 			Spring = {
+				GetConfigString = function(name, default)
+					return settings[name] or default
+				end,
+				SetConfigString = function(name, value)
+					settings[name] = value
+				end,
 				GetConfigInt = function(_, default)
 					return default
 				end,
@@ -189,6 +209,10 @@ describe("MCP AI List, the lobby add-on", function()
 				end,
 			},
 		})
+		local instructions = SpecEnv.include(env, "modules/mcp_bridge/instructions.lua")
+		for name, value in pairs(instructions) do
+			includedInstructions[name] = value
+		end
 		env.VFS.GetAvailableAIs = function()
 			return { { shortName = "MCPAI" } }
 		end
@@ -330,6 +354,93 @@ describe("MCP AI List, the lobby add-on", function()
 		end)
 	end)
 
+	describe("the instructions", function()
+		---@return string[] rows with text
+		local function readRows()
+			local texts = {}
+			for _, control in ipairs(dialog.shown) do
+				if control.objectOverrideFont == nil and control.height == 28 and control.text ~= "" then
+					texts[#texts + 1] = control.text
+				end
+			end
+			return texts
+		end
+
+		---Opens the window of a player or AI, and replaces all the rows.
+		local function write(open, text, button)
+			open()
+			press("Instructions")
+			local isFirst = true
+			for _, control in ipairs(dialog.shown) do
+				if control.height == 28 then
+					control:SetText(isFirst and text or "")
+					isFirst = false
+				end
+			end
+			press(button)
+		end
+
+		local function getInstructions(peerID)
+			local messages = read(peerID)
+			return messages[#messages].lobby.instructions
+		end
+
+		local function openAi(number)
+			return function()
+				widget:Update()
+				codeButtons[("AI over MCP (%d)"):format(number)].OnMouseDown[1]()
+			end
+		end
+
+		it("are the player's to edit for their own chat, which hears of it", function()
+			connect(1, "red", getOwnCode())
+			assert.is_truthy(getInstructions(1):find("carry out their orders", 1, true))
+			write(function()
+				choose("Connect a chat...")
+			end, "Only scout.", "Save")
+			assert.are.equal("Only scout.", getInstructions(1))
+			assert.is_truthy(readDialog():find("Connect a chat to your own player", 1, true))
+			press("Instructions")
+			assert.are.same({ "Only scout." }, readRows())
+			press("Default text")
+			assert.is_true(#readRows() > 3)
+			press("Cancel")
+			assert.are.same({}, read(1))
+		end)
+
+		it("can differ for each AI, or be the same for all", function()
+			openAiList(1)
+			click("mcp:any")
+			click("mcp:any")
+			connect(1, "red", getCode("AI over MCP (1)"))
+			connect(2, "blue", getCode("AI over MCP (2)"))
+			read(1)
+			read(2)
+			write(openAi(1), "Rush.\nThen defend.", "Save for this AI")
+			assert.are.equal("Rush.\nThen defend.", getInstructions(1))
+			assert.are.same({}, read(2))
+			write(openAi(2), "Turtle.", "Save for all AIs")
+			assert.are.equal("Turtle.", getInstructions(1))
+			assert.are.equal("Turtle.", getInstructions(2))
+		end)
+
+		it("stay with an AI that gets another chat, and with its clones", function()
+			openAiList(1)
+			click("mcp:any")
+			write(openAi(1), "Rush.", "Save for this AI")
+			local first = lobby.statuses["AI over MCP (1)"]
+			connect(1, "red", first.aiOptions.mcp_client)
+			openAi(1)()
+			press("Connect another chat")
+			lobby:AddAi("AI over MCP (3)", "MCPAI", 1, nil, lobby.statuses["AI over MCP (1)"].aiOptions, { side = 1 })
+			widget:Update()
+			connect(2, "blue", getCode("AI over MCP (1)"))
+			connect(3, "green", getCode("AI over MCP (2)"))
+			assert.are.equal("Rush.", getInstructions(2))
+			assert.are.equal("Rush.", getInstructions(3))
+		end)
+	end)
+
 	it("tells a client that there is no team yet, once", function()
 		connect(1, "claude-code", "abc")
 		local messages = read(1)
@@ -359,6 +470,8 @@ describe("MCP AI List, the lobby add-on", function()
 		openAiList(1)
 		click("mcp:abc")
 		local seat = read(1)[1]
+		assert.is_truthy(seat.lobby.instructions:find("play to win", 1, true))
+		seat.lobby.instructions = nil
 		assert.is_truthy(seat.reason:find('to play as "red (1)", on Team 2', 1, true))
 		assert.are.same({
 			role = "ai",

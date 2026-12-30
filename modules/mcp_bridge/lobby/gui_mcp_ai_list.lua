@@ -20,6 +20,7 @@ end
 local ClientNames = VFS.Include("LuaMenu/mcp_bridge/client_names.lua", nil, VFS.RAW)
 local ClientSetup = VFS.Include("LuaMenu/mcp_bridge/client_setup.lua", nil, VFS.RAW)
 local Codes = VFS.Include("LuaMenu/mcp_bridge/codes.lua", nil, VFS.RAW)
+local Instructions = VFS.Include("LuaMenu/mcp_bridge/instructions.lua", nil, VFS.RAW)
 local Listener = VFS.Include("LuaMenu/mcp_bridge/listener.lua", nil, VFS.RAW)
 local Picks = VFS.Include("LuaMenu/mcp_bridge/picks.lua", nil, VFS.RAW)
 
@@ -53,9 +54,15 @@ local CODE_HELP = [[
 
 Each player or AI has its own code and its own chat. This window says when the chat has joined.]]
 local CONNECTED = [[
-"%s" is connected, and %s. You can start the match.
+"%s" is connected. You can start the match.
 
-If Claude has stopped waiting by then, tell it in the chat that the match has started.]]
+%s]]
+local HELPER_NEXT = "Once it has started, tell Claude in the chat what to do."
+local AI_NEXT = "If Claude has stopped waiting by then, tell it in the chat that the match has started."
+local INSTRUCTIONS_HELP = [[
+These tell the chat how to behave, one on each row. It gets them when it joins, when the match starts, and when you change them before that.]]
+local INSTRUCTION_ROWS = 12
+local ROW_HEIGHT = 30
 local OFFLINE = [[
 The chat picked for this AI is not connected. It plays it again when it joins under its old name.]]
 local MOD_OPTION = "mcp_player_client"
@@ -133,7 +140,13 @@ end
 ---@param clientKey string
 ---@return McpPick?
 local function getPick(clientKey)
-	return Picks.Get(getLobby(), helper, clientKey, getFaction)
+	local lobby = getLobby()
+	local pick = Picks.Get(lobby, helper, clientKey, getFaction)
+	if pick then
+		local own = pick.role == "ai" and Picks.GetInstructions(lobby, pick.name) or nil
+		pick.instructions = Instructions.Get(pick.role, own)
+	end
+	return pick
 end
 
 ---@param clientKey string
@@ -151,56 +164,24 @@ local function getPort()
 	return Spring.GetConfigInt("MCPBridgePort", DEFAULT_PORT)
 end
 
----How to connect an AI, with the settings to copy.
+---@param width integer
+---@param height integer
 ---@param onClose fun()?
-local function showSetup(onClose)
-	local gameName = getLobby():GetBattle(getLobby():GetMyBattleID()).gameName
-	local Chili, Chobby = WG.Chili, WG.Chobby
-	local setup = ClientSetup.Get(gameName, getPort())
+---@return table dialog
+---@return fun() close
+local function openDialog(width, height, onClose)
 	local popup
-	local dialog = Chili.Window:New({
-		x = 700,
-		y = 300,
-		width = 640,
-		height = 400,
+	local dialog = WG.Chili.Window:New({
+		x = 1020 - width / 2,
+		y = 500 - height / 2,
+		width = width,
+		height = height,
 		caption = "",
 		resizable = false,
 		draggable = false,
-		parent = Chobby.lobbyInterfaceHolder,
+		parent = WG.Chobby.lobbyInterfaceHolder,
 		classname = "main_window_small",
 	})
-	local text = Chili.TextBox:New({
-		x = 15,
-		right = 15,
-		y = 15,
-		bottom = 90,
-		objectOverrideFont = Chobby.Configuration:GetFont(2),
-		text = setup and string.format(SETUP_HELP, getPort()) or NO_SERVER,
-		parent = dialog,
-	})
-	local function addButton(x, width, caption, classname, onClick)
-		Chili.Button:New({
-			x = x,
-			width = width,
-			bottom = 1,
-			height = 70,
-			caption = caption,
-			objectOverrideFont = Chobby.Configuration:GetFont(2),
-			classname = classname,
-			OnClick = { onClick },
-			parent = dialog,
-		})
-	end
-	if setup then
-		addButton("0%", "38%", "Copy for Claude Desktop", "action_button", function()
-			Spring.SetClipboard(setup.desktop)
-			text:SetText(DESKTOP_COPIED .. setup.desktop)
-		end)
-		addButton("39%", "36%", "Copy for Claude Code", "action_button", function()
-			Spring.SetClipboard(setup.code)
-			text:SetText(CODE_COPIED .. setup.code)
-		end)
-	end
 	local function close()
 		dialog:Dispose()
 		popup:ClosePopup()
@@ -208,8 +189,164 @@ local function showSetup(onClose)
 			onClose()
 		end
 	end
-	addButton("76%", "24%", onClose and "Back" or "Close", "negative_button", close)
-	popup = Chobby.PriorityPopup(dialog, close)
+	popup = WG.Chobby.PriorityPopup(dialog, close)
+	return dialog, close
+end
+
+---@param dialog table
+---@param x string
+---@param width string
+---@param caption string
+---@param classname "action_button"|"option_button"|"negative_button"
+---@param onClick fun(self: table)
+local function addButton(dialog, x, width, caption, classname, onClick)
+	WG.Chili.Button:New({
+		x = x,
+		width = width,
+		bottom = 1,
+		height = 70,
+		caption = caption,
+		objectOverrideFont = WG.Chobby.Configuration:GetFont(2),
+		classname = classname,
+		OnClick = { onClick },
+		parent = dialog,
+	})
+end
+
+---How to connect an AI, with the settings to copy.
+---@param onClose fun()?
+local function showSetup(onClose)
+	local gameName = getLobby():GetBattle(getLobby():GetMyBattleID()).gameName
+	local setup = ClientSetup.Get(gameName, getPort())
+	local dialog, close = openDialog(640, 400, onClose)
+	local text = WG.Chili.TextBox:New({
+		x = 15,
+		right = 15,
+		y = 15,
+		bottom = 90,
+		objectOverrideFont = WG.Chobby.Configuration:GetFont(2),
+		text = setup and string.format(SETUP_HELP, getPort()) or NO_SERVER,
+		parent = dialog,
+	})
+	if setup then
+		addButton(dialog, "0%", "38%", "Copy for Claude Desktop", "action_button", function()
+			Spring.SetClipboard(setup.desktop)
+			text:SetText(DESKTOP_COPIED .. setup.desktop)
+		end)
+		addButton(dialog, "39%", "36%", "Copy for Claude Code", "action_button", function()
+			Spring.SetClipboard(setup.code)
+			text:SetText(CODE_COPIED .. setup.code)
+		end)
+	end
+	addButton(dialog, "76%", "24%", onClose and "Back" or "Close", "negative_button", close)
+end
+
+--------------------------------------------------------------------------------
+-- The window with the instructions for one chat -------------------------------
+
+---@param text string
+---@return string[] lines without the empty ones
+local function splitLines(text)
+	local lines = {}
+	for line in text:gmatch("[^\r\n]+") do
+		line = line:match("^%s*(.-)%s*$")
+		if line ~= "" then
+			lines[#lines + 1] = line
+		end
+	end
+	return lines
+end
+
+---@param aiName string
+---@param text string
+local function saveForAi(aiName, text)
+	local isShared = text == "" or text == Instructions.Get("ai")
+	Picks.SetInstructions(getLobby(), aiName, not isShared and Instructions.Encode(text) or nil)
+end
+
+---@param text string
+local function saveForAllAis(text)
+	Instructions.Save("ai", text)
+	for _, aiName in ipairs(getLobby().battleAis) do
+		if Picks.GetKey(getLobby(), aiName) then
+			Picks.SetInstructions(getLobby(), aiName, nil)
+		end
+	end
+end
+
+---@param aiName string? nil for the player's own chat
+---@param onClose fun()
+local function showInstructions(aiName, onClose)
+	local Chili, Configuration = WG.Chili, WG.Chobby.Configuration
+	local role = aiName and "ai" or "helper"
+	local dialog, close = openDialog(1000, 640, onClose)
+	local function addText(y, height, font, text)
+		Chili.TextBox:New({
+			x = 15,
+			right = 15,
+			y = y,
+			height = height,
+			objectOverrideFont = Configuration:GetFont(font),
+			text = text,
+			parent = dialog,
+		})
+	end
+	addText(15, 30, 3, "Instructions for " .. (aiName and "the chat that plays " .. aiName or "your own chat"))
+	addText(50, 40, 1, INSTRUCTIONS_HELP)
+	local panel = Chili.ScrollPanel:New({
+		x = 10,
+		right = 10,
+		y = 95,
+		bottom = 80,
+		horizontalScrollbar = false,
+		parent = dialog,
+	})
+	local rows = {} ---@type table[]
+	local function fill(text)
+		local lines = splitLines(text)
+		for i = #rows + 1, math.max(INSTRUCTION_ROWS, #lines + 2) do
+			rows[i] = Chili.EditBox:New({
+				x = 0,
+				right = 0,
+				y = (i - 1) * ROW_HEIGHT,
+				height = ROW_HEIGHT - 2,
+				text = "",
+				useIME = false,
+				objectOverrideFont = Configuration:GetFont(1),
+				parent = panel,
+			})
+		end
+		for i, row in ipairs(rows) do
+			row:SetText(lines[i] or "")
+		end
+	end
+	fill(Instructions.Get(role, aiName and Picks.GetInstructions(getLobby(), aiName) or nil))
+
+	local function addSave(x, width, caption, save)
+		addButton(dialog, x, width, caption, "action_button", function()
+			local texts = {}
+			for i, row in ipairs(rows) do
+				texts[i] = row.text
+			end
+			save(table.concat(splitLines(table.concat(texts, "\n")), "\n"))
+			picksTimer = PICKS_SECONDS -- tell the clients at once
+			close()
+		end)
+	end
+	if aiName then
+		addSave("0%", "24%", "Save for this AI", function(text)
+			saveForAi(aiName, text)
+		end)
+		addSave("25%", "24%", "Save for all AIs", saveForAllAis)
+	else
+		addSave("0%", "24%", "Save", function(text)
+			Instructions.Save("helper", text)
+		end)
+	end
+	addButton(dialog, "50%", "24%", "Default text", "option_button", function()
+		fill(Instructions.GetDefault(role))
+	end)
+	addButton(dialog, "76%", "24%", "Cancel", "negative_button", close)
 end
 
 --------------------------------------------------------------------------------
@@ -273,68 +410,49 @@ local function fillConnectWindow()
 			parent = dialog,
 		})
 	end
-	local function addButton(x, width, caption, classname, onClick)
-		Chili.Button:New({
-			x = x,
-			width = width,
-			bottom = 1,
-			height = 70,
-			caption = caption,
-			objectOverrideFont = Configuration:GetFont(2),
-			classname = classname,
-			OnClick = { onClick },
-			parent = dialog,
-		})
+	---@param show fun(onClose: fun())
+	local function addWindow(x, width, caption, show)
+		addButton(dialog, x, width, caption, "option_button", function()
+			local aiName = window.aiName
+			window.close()
+			show(function()
+				showConnect(aiName)
+			end)
+		end)
 	end
+	local function editInstructions(onClose)
+		showInstructions(window.aiName, onClose)
+	end
+	local role = window.aiName and "ai" or "helper"
 	addText(15, 30, 3, "Connect a chat to " .. (window.aiName or "your own player"))
 	if not clientName and Codes.IsCode(clientKey) then
-		local message = ClientSetup.GetMessage(clientKey)
+		local message = ClientSetup.GetMessage(clientKey, role)
 		addText(60, 40, 4, "Code: " .. clientKey)
 		addText(110, 160, 2, CODE_HELP:format(message))
 		local status = "Waiting for a chat with this code..."
 		addText(280, 30, 2, status)
-		addButton("0%", "38%", "Copy message", "action_button", function(self)
+		addButton(dialog, "0%", "27%", "Copy message", "action_button", function(self)
 			Spring.SetClipboard(message)
 			self:SetCaption("Copied")
 		end)
-		addButton("39%", "36%", "First time? Set up", "option_button", function()
-			local aiName = window.aiName
-			window.close()
-			showSetup(function()
-				showConnect(aiName)
-			end)
-		end)
+		addWindow("28%", "23%", "Instructions", editInstructions)
+		addWindow("52%", "26%", "First time? Set up", showSetup)
 	else
-		local use = window.aiName and "plays this AI" or "commands your units together with you"
-		addText(60, 200, 2, clientName and CONNECTED:format(clientName, use) or OFFLINE)
-		addButton("0%", "50%", "Connect another chat", "option_button", function()
+		local nextStep = window.aiName and AI_NEXT or HELPER_NEXT
+		addText(60, 200, 2, clientName and CONNECTED:format(clientName, nextStep) or OFFLINE)
+		addWindow("44%", "34%", "Instructions", editInstructions)
+		addButton(dialog, "0%", "43%", "Connect another chat", "option_button", function()
 			renewCode(window.aiName)
 			fillConnectWindow()
 		end)
 	end
-	addButton("76%", "24%", "Close", "negative_button", window.close)
+	addButton(dialog, "79%", "21%", "Close", "negative_button", window.close)
 end
 
 showConnect = function(aiName)
-	local Chobby = WG.Chobby
-	local popup
-	local dialog = WG.Chili.Window:New({
-		x = 700,
-		y = 300,
-		width = 640,
-		height = 400,
-		caption = "",
-		resizable = false,
-		draggable = false,
-		parent = Chobby.lobbyInterfaceHolder,
-		classname = "main_window_small",
-	})
-	local function close()
+	local dialog, close = openDialog(640, 400, function()
 		connectWindow = nil
-		dialog:Dispose()
-		popup:ClosePopup()
-	end
-	popup = Chobby.PriorityPopup(dialog, close)
+	end)
 	connectWindow = { dialog = dialog, aiName = aiName, close = close }
 	fillConnectWindow()
 end

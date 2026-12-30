@@ -18,14 +18,30 @@ local Picks = {}
 ---@field faction string?
 ---@field map string?
 ---@field players table[]
+---@field instructions string?
+
+---@param lobby table
+---@param aiName string
+---@param option "mcp_client"|"mcp_instructions"
+---@return string?
+local function getOption(lobby, aiName, option)
+	local status = lobby:GetUserBattleStatus(aiName)
+	local options = status and status.aiOptions
+	return type(options) == "table" and options[option] or nil
+end
 
 ---@param lobby table
 ---@param aiName string
 ---@return string? clientKey
 function Picks.GetKey(lobby, aiName)
-	local status = lobby:GetUserBattleStatus(aiName)
-	local options = status and status.aiOptions
-	return type(options) == "table" and options.mcp_client or nil
+	return getOption(lobby, aiName, "mcp_client")
+end
+
+---@param lobby table
+---@param aiName string
+---@return string? encoded instructions for this AI alone
+function Picks.GetInstructions(lobby, aiName)
+	return getOption(lobby, aiName, "mcp_instructions")
 end
 
 ---@param lobby table
@@ -45,7 +61,17 @@ end
 ---@param aiName string
 ---@param clientKey string
 function Picks.SetKey(lobby, aiName, clientKey)
-	lobby:GetUserBattleStatus(aiName).aiOptions = { mcp_client = clientKey } -- a new table, since clones share theirs
+	-- a new table, since clones share theirs
+	lobby:GetUserBattleStatus(aiName).aiOptions =
+		{ mcp_client = clientKey, mcp_instructions = Picks.GetInstructions(lobby, aiName) }
+end
+
+---@param lobby table
+---@param aiName string
+---@param encoded string? nil for those of every AI
+function Picks.SetInstructions(lobby, aiName, encoded)
+	lobby:GetUserBattleStatus(aiName).aiOptions =
+		{ mcp_client = Picks.GetKey(lobby, aiName), mcp_instructions = encoded }
 end
 
 ---Gives a code to each AI over MCP that has none. "Clone AI" in the lobby copies the client too, so clones also get one.
@@ -82,7 +108,7 @@ function Picks.GiveCodes(lobby, newCode)
 			MCP_AI,
 			status.allyNumber,
 			status.aiVersion,
-			{ mcp_client = newCode() },
+			{ mcp_client = newCode(), mcp_instructions = status.aiOptions.mcp_instructions },
 			{
 				teamColor = status.teamColor,
 				side = status.side,
@@ -160,10 +186,7 @@ function Picks.Explain(pick, code)
 			.. "They can also pick you by name there."
 	end
 	local task = pick.role == "helper" and "to help with their own team" or 'to play as "' .. pick.name .. '"'
-	return ("The player picked you %s, on Team %d. The match has not started: wait for it with wait_for_update."):format(
-		task,
-		pick.team
-	)
+	return ("The player picked you %s, on Team %d. The match has not started."):format(task, pick.team)
 end
 
 ---@param helper McpHelper

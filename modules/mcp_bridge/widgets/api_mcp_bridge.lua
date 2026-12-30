@@ -15,6 +15,7 @@ end
 local ClientNames = require("modules/mcp_bridge/client_names")
 local Codes = require("modules/mcp_bridge/codes")
 local GameSpeed = require("modules/mcp_bridge/game_speed")
+local Instructions = require("modules/mcp_bridge/instructions")
 local Listener = require("modules/mcp_bridge/listener")
 local Seats = require("modules/mcp_bridge/seats")
 local Teams = require("modules/mcp_bridge/teams")
@@ -85,7 +86,14 @@ local function onSeatChanged(clientID, seat)
 	local client = clients[clientID]
 	if seat then
 		log(client.name .. " plays " .. getTeamName(seat.teamID))
-		send(clientID, { type = "seat", team_id = seat.teamID, team_name = getTeamName(seat.teamID) })
+		local role = seat.teamID == ownTeamID and "helper" or "ai"
+		send(clientID, {
+			type = "seat",
+			team_id = seat.teamID,
+			team_name = getTeamName(seat.teamID),
+			role = role,
+			instructions = Instructions.Get(role, role == "ai" and Teams.GetInstructions(seat.teamID) or nil),
+		})
 	else
 		log(client.name .. " has no team")
 		send(clientID, { type = "seat", reason = client.isSettled and TEAM_TAKEN or NO_TEAM_FREE })

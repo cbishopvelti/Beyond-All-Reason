@@ -325,6 +325,16 @@ def test_any_tool_tells_of_a_new_team_once():
     asyncio.run(scenario())
 
 
+def test_a_seat_carries_the_instructions():
+    async def scenario():
+        async with match() as (_, player, client):
+            await player.send(seat(2) | {"role": "helper", "instructions": "Only scout."})
+            told_seat = (await call(client, "wait_for_update"))["seat"]
+            assert told_seat == told(2) | {"role": "helper", "instructions": "Only scout."}
+
+    asyncio.run(scenario())
+
+
 def test_joining_with_a_code_takes_another_team():
     async def scenario():
         async with match() as (game, player, client):

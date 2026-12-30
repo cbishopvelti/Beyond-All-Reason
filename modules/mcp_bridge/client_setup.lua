@@ -10,9 +10,11 @@ local ClientSetup = {}
 ---@field code string a command for Claude Code
 
 ---@param code string
+---@param role McpRole
 ---@return string message for the player to send in a chat
-function ClientSetup.GetMessage(code)
-	return ("Join my Beyond All Reason game with the code %s, and wait for the match."):format(code)
+function ClientSetup.GetMessage(code, role)
+	local task = role == "helper" and "to help me" or "and play as an AI"
+	return ("Join my Beyond All Reason game with the code %s %s."):format(code, task)
 end
 
 ---@param gameName string the archive's name, with its version

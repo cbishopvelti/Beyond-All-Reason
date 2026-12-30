@@ -156,9 +156,12 @@ def test_a_chat_leaves_when_told_or_when_silent(monkeypatch):
             assert await red.receive() is None
 
             _, blue = await join(client, game, 1, name="blue")
+            _, green = await join(client, game, 2, name="green", code="4827")
             # Waiting is not silence.
             assert (await call(client, "wait_for_update", player="blue", timeout_seconds=1))["timed_out"]
             assert await blue.receive() is None
+            await green.send(update(time=1))
+            assert (await call(client, "wait_for_update", player="green"))["summary"] == {"time": 1}
             assert "Call join again" in await call(client, "get_map", player="blue")
         game.server.close()
 
