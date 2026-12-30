@@ -72,6 +72,7 @@ class Player:
         self.reader = reader
         self.writer = writer
         self.hello = None
+        self.activity = []
 
     async def send(self, message):
         await self.send_line(json.dumps(message).encode())
@@ -81,9 +82,13 @@ class Player:
         await self.writer.drain()
 
     async def receive(self):
-        """The next message, or None once the server has closed the connection."""
-        line = await asyncio.wait_for(self.reader.readline(), 5)
-        return json.loads(line) if line else None
+        """The next message, or None once the server has closed the connection. `activity` keeps those about calls."""
+        while line := await asyncio.wait_for(self.reader.readline(), 5):
+            message = json.loads(line)
+            if message["type"] != "activity":
+                return message
+            self.activity.append(message["active"])
+        return None
 
     async def answer(self, **answer):
         """Answer the next request, and return it."""

@@ -1491,6 +1491,12 @@
 			"code": "Code %{code}",
 			"joinHelp": "To connect a chat, ask it to join with a code from this list. Each code is for one chat.",
 			"waiting": "Without a team: %{names}",
+			"warning": {
+				"missing": "No chat plays %{team} yet. Ask one to join this game.",
+				"missingWithCode": "No chat plays %{team} yet. Write in a chat: Join my Beyond All Reason game with the code %{code}.",
+				"silent": "%{client} has done nothing for %{team} since the match started. Write in its chat: The match has started.",
+				"quiet": "%{client} has stopped playing %{team}. Write in its chat: Carry on."
+			},
 			"noClients": "No AI is connected. Waiting for one on port %{port}.",
 			"noTeams": "No team is open to AIs. To open one, pick an AI over MCP or Inactive AI for it in the lobby.",
 			"problem": "AIs cannot connect: %{problem}",

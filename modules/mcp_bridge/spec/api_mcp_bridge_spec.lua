@@ -20,6 +20,7 @@ describe("MCP Listener widget", function()
 	local dead ---@type table<integer, boolean>
 	local commands ---@type string[]
 	local savedConfig ---@type table?
+	local frame ---@type integer
 
 	local function start()
 		widget, globals, sent, closed, removed, commands = {}, {}, {}, {}, false, {}
@@ -62,6 +63,13 @@ describe("MCP Listener widget", function()
 				},
 			},
 			Spring = {
+				GetGameFrame = function()
+					return frame
+				end,
+				IsGameOver = function()
+					return false
+				end,
+				Echo = function() end,
 				IsReplay = function()
 					return false
 				end,
@@ -149,6 +157,37 @@ describe("MCP Listener widget", function()
 		luaAIs = { [RED] = "MCPAI", [BLUE] = "MCPAI", [OTHER_AI] = "SimpleAI" }
 		dead, engineAIs, chosenKeys, modOptions, savedConfig = {}, {}, {}, {}, nil
 		ownInstructions = {}
+		frame = 0
+	end)
+
+	it("warns of each AI over MCP that is not being played, and stops once it is", function()
+		luaAIs[RED], engineAIs[OTHER_AI] = "MCPAI", "NullAI"
+		luaAIs[OTHER_AI] = nil
+		start()
+		local function warnings()
+			local list = {}
+			for _, team in ipairs(bridge.GetTeams()) do
+				list[team.teamID] = team.warning
+			end
+			return list
+		end
+		local function pass(seconds)
+			for _ = 1, seconds do
+				widget:Update(1)
+			end
+		end
+		listener.onLine(1, Json.encode({ type = "hello", protocol = 2, name = "red", reports_activity = true }))
+		pass(100)
+		assert.same({}, warnings())
+		frame = 1
+		pass(35)
+		assert.same({ [RED] = "silent", [BLUE] = "missing" }, warnings())
+		local version = bridge.GetVersion()
+		listener.onLine(1, Json.encode({ type = "activity", active = true }))
+		dead[BLUE] = true
+		pass(1)
+		assert.same({}, warnings())
+		assert.is_true(bridge.GetVersion() > version)
 	end)
 
 	it("runs with spectators, and stops once another player joins", function()
