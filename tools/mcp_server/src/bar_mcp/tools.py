@@ -7,7 +7,7 @@ against the game; the models give the LLM a schema and catch mistakes that need 
 from __future__ import annotations
 
 import inspect
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from mcp.types import Tool, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
@@ -158,7 +158,10 @@ class Order(Params):
 
 
 class GiveOrders(Params):
-    """Give orders to your units, up to 100 in a call. Each gets its own result, in the same sequence.
+    """Give orders to your units, up to 100 in a call.
+
+    `done` counts the orders that all their units carry out. `others` lists the rest by their position in the call,
+    the first being 1.
 
     Fields that each command needs:
     - move, fight, patrol: `x`, `z`. `fight` moves and attacks what it meets on the way.
@@ -216,8 +219,10 @@ class SetGameSpeed(Params):
 class WaitForUpdate(Params):
     """Wait for the next update about the game, and return it.
 
-    Returns at once if something happened since you last called. An update has the `summary` that get_summary gives,
-    and all `events` since the previous update, oldest first. It has a `seat` when your team has changed. Call this
+    Returns at once if something happened since you last called. The first update has the `summary` that get_summary
+    gives. Later ones have `changes`: what differs from the update before, with the new number of each type of unit that
+    changed. `expense` is only given when it is less than `pull`. `events` in one area are merged, with the place and time
+    of the first. An update has a `seat` when your team has changed. Call this
     whenever you have nothing left to do, and keep calling it until a game_over event. If it times out, `problem` says
     why you cannot play, if you cannot.
     """
@@ -247,8 +252,29 @@ METHODS = QUERIES | ORDERS
 WAIT_FOR_UPDATE = "wait_for_update"
 
 
+def shorten_schema(schema: Any) -> Any:
+    """Without what only repeats the parameters' names or says that an optional one may be null.
+
+    The LLM reads the tools again at every step.
+    """
+    if isinstance(schema, list):
+        return [shorten_schema(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    short = {}
+    for key, value in schema.items():
+        # Parameters may have the names of keywords, such as `name`.
+        if key in ("properties", "$defs"):
+            short[key] = {name: shorten_schema(item) for name, item in value.items()}
+        elif key == "anyOf" and {"type": "null"} in value and len(value) == 2:
+            short |= shorten_schema(next(item for item in value if item != {"type": "null"}))
+        elif key != "title" and not (key == "default" and value is None):
+            short[key] = shorten_schema(value)
+    return short
+
+
 def describe(name: str, params: type[Params]) -> Tool:
-    schema = params.model_json_schema()
+    schema = shorten_schema(params.model_json_schema())
     # The tool carries the docstring already.
     schema.pop("description", None)
     return Tool(

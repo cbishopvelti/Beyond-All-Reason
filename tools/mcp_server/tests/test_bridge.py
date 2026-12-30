@@ -170,7 +170,6 @@ def test_wait_for_update_blocks_until_one_comes():
                 "reason": "event",
                 "summary": {"time": 7},
                 "events": [{"event": "under_attack"}],
-                "dropped_events": 0,
             }
 
     asyncio.run(scenario())
@@ -227,7 +226,6 @@ def test_the_channel_waits_for_claude_to_go_quiet():
             assert json.loads(first["content"]) == {
                 "summary": {"time": 1},
                 "events": [{"event": "game_start"}],
-                "dropped_events": 0,
             }
 
             asked = asyncio.create_task(call(client, "get_summary"))
@@ -284,7 +282,6 @@ def test_a_new_team_drops_the_old_ones_updates():
                 "seat": told(3),
                 "summary": {"time": 3},
                 "events": [{"event": "under_attack"}],
-                "dropped_events": 0,
             }
 
     asyncio.run(scenario())

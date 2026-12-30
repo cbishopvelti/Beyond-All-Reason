@@ -2,6 +2,7 @@
 -- Runs in the gadget's unsynced half, inside CallAsTeam, so the engine tells only what the team may see.
 -- What only LuaUI knows comes from the Mcp* functions that widgets/api_mcp_bridge.lua registers.
 
+local areas = require("modules/mcp_bridge/areas")
 local buildSites = require("modules/mcp_bridge/build_sites")
 local teams = require("modules/mcp_bridge/teams")
 local unitBlocking = require("common/unitBlocking")
@@ -19,6 +20,8 @@ local BUILD_RADIUS_MAX = 2000
 local BUILD_SEARCH_STEP = Game.squareSize * Game.footprintScale
 
 local SCOPES = { own = true, ally = true, enemy = true }
+local UNIT_DETAILS = { areas = true, ids = true, units = true }
+local FEATURE_DETAILS = { areas = true, features = true }
 local KINDS = { builder = true, factory = true, combat = true, building = true, economy = true }
 
 -- `visible_enemies` counts the ones known only from radar under this key.
@@ -97,6 +100,13 @@ local function round(value)
 		return value
 	end
 	return math.floor(value * 100 + 0.5) / 100
+end
+
+-- Finer than an elmo changes no order, and costs tokens in every row.
+---@param coordinate number
+---@return integer
+local function toElmos(coordinate)
+	return math.floor(coordinate + 0.5)
 end
 
 ---@param ownTeamID TeamID
@@ -281,7 +291,7 @@ local function describeOrder(command, isFactoryQueue)
 			order.target_id = params[1]
 		end
 	elseif count >= 3 then
-		order.x, order.z = round(params[1]), round(params[3])
+		order.x, order.z = toElmos(params[1]), toElmos(params[3])
 		if count == 4 and command.id >= 0 then
 			order.radius = round(params[4])
 		end
@@ -320,20 +330,24 @@ local function describeUnit(ownTeamID, unitID)
 	local teamID = spGetUnitTeam(unitID)
 	local unitDefID = spGetUnitDefID(unitID)
 	local x, _, z = spGetUnitPosition(unitID)
-	local row = { unit_id = unitID, team_id = teamID, x = round(x), z = round(z) } ---@type table<string, any>
+	local isOwn = teamID == ownTeamID
+	local row = { unit_id = unitID, x = toElmos(x), z = toElmos(z) } ---@type table<string, any>
+	if not isOwn then
+		row.team_id = teamID
+	end
 	if not unitDefID then
 		row.radar = true
 		return row
 	end
 	row.name = UnitDefs[unitDefID].name
 	local health, maxHealth, _, _, buildProgress = spGetUnitHealth(unitID)
-	if health and maxHealth > 0 then
+	if health and maxHealth > 0 and health < maxHealth then
 		row.health = round(math.max(health / maxHealth, 0))
 	end
 	if buildProgress and buildProgress < 1 then
 		row.build_progress = round(buildProgress)
 	end
-	if teamID == ownTeamID then
+	if isOwn then
 		row.order = getCurrentOrder(unitID, getKind(unitDefID) == "factory")
 	end
 	return row
@@ -674,19 +688,17 @@ end
 ---@param teamID TeamID
 ---@param spots McpSpot[]
 ---@param isMetal boolean
----@return table[]
+---@return table<string, integer[][]> positions by who holds them: free, own, ally or enemy
 local function describeSpots(teamID, spots, isMetal)
-	local rows = {}
-	for i, spot in ipairs(spots) do
+	local byHolder = {}
+	for _, spot in ipairs(spots) do
 		local occupantID = getSpotOccupant(spot, isMetal)
-		local relation = occupantID and getRelation(teamID, spGetUnitTeam(occupantID))
-		rows[i] = {
-			x = round(spot.x),
-			z = round(spot.z),
-			occupied_by = relation == "self" and "own" or relation or nil,
-		}
+		local relation = occupantID and getRelation(teamID, spGetUnitTeam(occupantID)) or "free"
+		local holder = relation == "self" and "own" or relation
+		byHolder[holder] = byHolder[holder] or {}
+		table.insert(byHolder[holder], { toElmos(spot.x), toElmos(spot.z) })
 	end
-	return rows
+	return byHolder
 end
 
 function queries.get_map(teamID)
@@ -707,7 +719,7 @@ function queries.get_map(teamID)
 		wind_min = round(Game.windMin),
 		wind_max = round(Game.windMax),
 		tidal = round(Game.tidal),
-		start_position = hasStart and { x = round(startX), z = round(startZ) } or nil,
+		start_position = hasStart and { x = toElmos(startX), z = toElmos(startZ) } or nil,
 		metal_map = spots.isMetalMap or nil,
 		metal_spots = describeSpots(teamID, spots.metal, true),
 		geo_spots = describeSpots(teamID, spots.geo, false),
@@ -738,9 +750,10 @@ end
 function queries.list_units(teamID, params)
 	local scope, scopeError = readChoice(params, "scope", SCOPES, "own")
 	local kind, kindError = readChoice(params, "kind", KINDS)
+	local detail, detailError = readChoice(params, "detail", UNIT_DETAILS, "areas")
 	local limit, limitError = readNumber(params, "limit", LIST_UNITS_LIMIT, 1, LIST_UNITS_LIMIT_MAX)
 	local area, areaError = readArea(params)
-	local err = scopeError or kindError or limitError or areaError
+	local err = scopeError or kindError or detailError or limitError or areaError
 	local filterDefID
 	if not err and params.name ~= nil then
 		filterDefID, err = readUnitType(params)
@@ -760,10 +773,20 @@ function queries.list_units(teamID, params)
 		end
 	end
 	matches = selectInArea(matches, area, spGetUnitPosition)
-	local units, truncated = describeUpTo(matches, limit, function(unitID)
+	local isByArea = detail ~= "units"
+	local units, truncated = describeUpTo(matches, isByArea and #matches or limit, function(unitID)
 		return describeUnit(teamID, unitID)
 	end)
-	return { units = units, total = #matches, truncated = truncated }
+	if not isByArea then
+		return { units = units, total = #matches, truncated = truncated }
+	end
+	local rows, areasTruncated = areas.DescribeUnits(units, {
+		isOwn = scope == "own",
+		withIDs = detail == "ids",
+		isNearestFirst = area ~= nil,
+		limit = limit,
+	})
+	return { areas = rows, total = #matches, truncated = areasTruncated }
 end
 
 function queries.get_unit(teamID, params)
@@ -781,7 +804,7 @@ function queries.get_unit(teamID, params)
 	local _, maxHealth = spGetUnitHealth(unitID)
 	unit.max_health = maxHealth and round(maxHealth)
 
-	local relation = getRelation(teamID, unit.team_id)
+	local relation = getRelation(teamID, unit.team_id or teamID)
 	if relation == "enemy" then
 		return unit
 	end
@@ -793,7 +816,7 @@ function queries.get_unit(teamID, params)
 		unit["repeat"] = states["repeat"]
 	end
 	if relation == "self" and UnitDefs[unitDefID].buildOptions[1] then
-		unit.build_options = getUnitNames(getBuildOptions(unit.team_id, unitDefID))
+		unit.build_options = getUnitNames(getBuildOptions(teamID, unitDefID))
 	end
 	return unit
 end
@@ -898,7 +921,7 @@ function queries.find_build_position(teamID, params)
 				area.z
 			)
 	end
-	return { x = round(position.x), z = round(position.z), facing = facing }
+	return { x = toElmos(position.x), z = toElmos(position.z), facing = facing }
 end
 
 ---@param featureID FeatureID
@@ -916,8 +939,8 @@ local function describeFeature(featureID)
 	return {
 		feature_id = featureID,
 		name = FeatureDefs[Spring.GetFeatureDefID(featureID)].name,
-		x = round(x),
-		z = round(z),
+		x = toElmos(x),
+		z = toElmos(z),
 		metal = round(metal or 0),
 		energy = round(energy or 0),
 		resurrectable = getResurrectable(featureID),
@@ -927,8 +950,9 @@ end
 function queries.list_features(_teamID, params)
 	local limit, limitError = readNumber(params, "limit", LIST_FEATURES_LIMIT, 1, LIST_FEATURES_LIMIT_MAX)
 	local area, areaError = readArea(params)
-	if limitError or areaError then
-		return nil, limitError or areaError
+	local detail, detailError = readChoice(params, "detail", FEATURE_DETAILS, "areas")
+	if limitError or areaError or detailError then
+		return nil, limitError or areaError or detailError
 	end
 
 	local matches = {}
@@ -940,6 +964,11 @@ function queries.list_features(_teamID, params)
 		end
 	end
 	matches = selectInArea(matches, area, Spring.GetFeaturePosition)
+	if detail == "areas" then
+		local features = describeUpTo(matches, #matches, describeFeature)
+		local rows, areasTruncated = areas.DescribeFeatures(features, { isNearestFirst = area ~= nil, limit = limit })
+		return { areas = rows, total = #matches, truncated = areasTruncated }
+	end
 	local features, truncated = describeUpTo(matches, limit, describeFeature)
 	return { features = features, total = #matches, truncated = truncated }
 end

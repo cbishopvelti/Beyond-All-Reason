@@ -21,6 +21,7 @@ from mcp.server.stdio import stdio_server
 from mcp.shared.message import SessionMessage
 from pydantic import ValidationError
 
+from bar_mcp.digest import digest_order_results
 from bar_mcp.game import DEFAULT_PORT, Game, GameError
 from bar_mcp.lobby import InstallError, install
 from bar_mcp.tools import METHODS, WAIT_FOR_UPDATE, WaitForUpdate, describe
@@ -58,8 +59,8 @@ due. Keep going until an update has a game_over event. set_updates changes how o
 send one."""
 CHANNEL_INSTRUCTIONS = """\
 Updates about the game arrive on their own as <channel source="beyond-all-reason" reason="schedule|event|seat">, on \
-a schedule and when something happens. The body is JSON: `summary` is what get_summary gives, `events` is everything \
-since the previous update, oldest first. Act on each with the tools, then end your turn; the next update wakes you. \
+a schedule and when something happens. The body is JSON: `summary` is what get_summary gives, or `changes` what differs \
+from the update before, and `events` is everything since then. Act on each with the tools, then end your turn; the next update wakes you. \
 set_updates changes how often updates come and which events send one."""
 
 
@@ -153,7 +154,9 @@ class BridgeServer(Server):
         params = self._tools[name].model_validate(arguments)
         if isinstance(params, WaitForUpdate):
             return await self._wait_for_update(game, params.timeout_seconds)
-        return await game.request(name, params.model_dump(exclude_none=True))
+        sent = params.model_dump(exclude_none=True)
+        result = await game.request(name, sent)
+        return digest_order_results(result, sent["orders"]) if name == "give_orders" else result
 
     async def _wait_for_update(self, game: Game, timeout_seconds: float) -> dict[str, Any]:
         try:

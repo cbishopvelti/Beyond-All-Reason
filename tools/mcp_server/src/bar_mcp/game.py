@@ -12,6 +12,8 @@ import secrets
 from dataclasses import dataclass
 from typing import Any
 
+from bar_mcp.digest import digest_update
+
 logger = logging.getLogger(__name__)
 
 PROTOCOL = 2
@@ -69,6 +71,7 @@ class Inbox:
         self._told_seat: Seat | None = None
         self._told_pick: dict[str, Any] | None = None
         self._update: dict[str, Any] | None = None
+        self._known_summary: dict[str, Any] | None = None
         self._filled = asyncio.Event()
 
     def set_seat(self, seat: Seat | None, reason: str = "", lobby: dict[str, Any] | None = None) -> None:
@@ -80,6 +83,7 @@ class Inbox:
         if seat != self.seat:
             self.seat = seat
             self._update = None
+            self._known_summary = None
         self._note_filled()
 
     def add_update(self, message: dict[str, Any]) -> None:
@@ -106,8 +110,10 @@ class Inbox:
 
     def take(self) -> dict[str, Any] | None:
         news = self.take_seat() or {}
-        # A seat outranks the reason of the update that comes with it.
-        news = news | (self._update or {}) | news
+        if self._update is not None:
+            # A seat outranks the reason of the update that comes with it.
+            news = news | digest_update(self._update, self._known_summary) | news
+            self._known_summary = self._update["summary"]
         self._update = None
         self._note_filled()
         return news or None
