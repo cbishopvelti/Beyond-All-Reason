@@ -105,6 +105,25 @@ describe("MCP bridge updates", function()
 		assert.is_nil(loss.unknown_attacker)
 	end)
 
+	it("wakes for hits on a minor building only when they go on, or hit something else too", function()
+		local function hit(isMinor)
+			updates:record({ event = "under_attack", name = "armsolar", x = 10, z = 10 }, 1, isMinor)
+		end
+		hit(true)
+		hit(true)
+		runTo(29)
+		assert.equal(0, #sent)
+		hit(true)
+		runTo(29, 29)
+		assert.equal("event", sent[1].reason)
+		assert.equal(3, sent[1].events[1].count)
+
+		hit(true)
+		hit(false)
+		runTo(39, 30)
+		assert.equal(2, #sent)
+	end)
+
 	it("starts a new merged event after an update", function()
 		local attack = { event = "enemy_spotted", unit_id = 1, name = "corak", x = 10, z = 10 }
 		updates:record(attack, 1)

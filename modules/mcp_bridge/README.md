@@ -37,6 +37,7 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 | `unit_kinds.lua` | Sorts unit types into kinds, and tells which need orders |
 | `build_sites.lua` | Where buildings are queued, so that new ones do not cancel them |
 | `enemy_memory.lua` | The enemy buildings that a team saw and cannot see now |
+| `factory_exits.lua` | Finds factories with a unit that does not get out |
 | `updates.lua` | When an update is sent, and the events it carries |
 
 ## Who plays what
@@ -145,8 +146,9 @@ the same area merge until they are sent, and `count` says how many there were.
 | `game_start` | |
 | `game_over` | `won` (boolean) |
 | `unit_finished` | `unit_id`, `name`, `x`, `z` |
-| `unit_destroyed` | `unit_id`, `name`, `x`, `z`, `count`, `attackers`, `unknown_attacker`: one of the team's own |
+| `unit_destroyed` | `unit_id`, `name`, `x`, `z`, `count`, `attackers`, `unknown_attacker`: one of the team's own. Left out for those that the team reclaimed, cancelled, left unfinished until they decayed, or replaced with an upgrade |
 | `unit_idle` | `unit_id`, `name`, `x`, `z`: a builder or factory with an empty queue. Left out if it has orders again |
+| `factory_blocked` | `unit_id`, `name`, `x`, `z`, `blocked_by` (`unit_id`, `name`): a unit has stood in the factory for 10 seconds. Sent once for each such unit |
 | `under_attack` | `x`, `z`, `count`, `names`, `attackers`, `unknown_attacker`: own units damaged near a point |
 | `enemy_spotted` | `unit_id`, `name`, `x`, `z`, `count` |
 | `enemy_destroyed` | `unit_id`, `name`, `x`, `z`, `count`: only when the team could see it |
@@ -158,7 +160,8 @@ none. It names only those that the team sees at that moment, or remembers as bui
 there were others.
 
 Defaults: `interval_seconds` 30, `min_gap_seconds` 10, `wake_on` `game_start`, `game_over`, `under_attack`,
-`unit_idle`, `unit_destroyed`.
+`unit_idle`, `unit_destroyed`, `factory_blocked`. An `under_attack` that hit only unarmed buildings and economy wakes from
+its third hit on.
 
 ## Methods
 

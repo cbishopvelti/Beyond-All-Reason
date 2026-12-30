@@ -23,7 +23,13 @@ from pydantic import ValidationError
 
 from bar_mcp.game import DEFAULT_PORT, Game, GameError
 from bar_mcp.lobby import InstallError, install
-from bar_mcp.tools import METHODS, WAIT_FOR_UPDATE, WaitForUpdate, describe
+from bar_mcp.tools import (
+    MAX_WAIT_SECONDS,
+    METHODS,
+    WAIT_FOR_UPDATE,
+    WaitForUpdate,
+    describe,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -156,7 +162,7 @@ class BridgeServer(Server):
 
     async def _wait_for_update(self, game: Game, timeout_seconds: float) -> dict[str, Any]:
         try:
-            async with asyncio.timeout(timeout_seconds):
+            async with asyncio.timeout(min(timeout_seconds, MAX_WAIT_SECONDS)):
                 # Another call may take the update first.
                 while (update := game.inbox.take()) is None:
                     await game.inbox.wait()

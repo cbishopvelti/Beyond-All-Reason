@@ -16,7 +16,14 @@ from pydantic import Field
 
 from bar_mcp.game import Game, GameError
 from bar_mcp.server import INSTRUCTIONS, WAIT_INSTRUCTIONS, BridgeServer
-from bar_mcp.tools import METHODS, WAIT_FOR_UPDATE, Params, WaitForUpdate, describe
+from bar_mcp.tools import (
+    MAX_WAIT_SECONDS,
+    METHODS,
+    WAIT_FOR_UPDATE,
+    Params,
+    WaitForUpdate,
+    describe,
+)
 
 # A chat does not say when it is over. Its player would take a team in every later match.
 IDLE_SECONDS = 30 * 60.0
@@ -64,7 +71,7 @@ class Leave(Params):
 class WaitBriefly(WaitForUpdate):
     __doc__ = WaitForUpdate.__doc__
 
-    timeout_seconds: Annotated[float, Field(gt=0, le=600, description="Default 15")] = WAIT_SECONDS
+    timeout_seconds: Annotated[float, Field(gt=0, description=f"Default 15, at most {MAX_WAIT_SECONDS}")] = WAIT_SECONDS
 
 
 @dataclass

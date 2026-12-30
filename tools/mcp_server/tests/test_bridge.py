@@ -176,6 +176,16 @@ def test_wait_for_update_blocks_until_one_comes():
     asyncio.run(scenario())
 
 
+def test_a_long_wait_ends_before_the_client_cuts_it_off(monkeypatch):
+    monkeypatch.setattr("bar_mcp.server.MAX_WAIT_SECONDS", 0.05)
+
+    async def scenario():
+        async with match() as (_, _, client):
+            assert (await call(client, "wait_for_update", timeout_seconds=600))["timed_out"]
+
+    asyncio.run(scenario())
+
+
 def test_updates_merge_while_the_llm_is_busy():
     async def scenario():
         async with match() as (_, player, client):
