@@ -2,13 +2,13 @@ local widget = widget ---@type Widget
 
 function widget:GetInfo()
 	return {
-		name = "MCP Bridge",
+		name = "MCP Listener",
 		desc = "Lets AIs on this computer play teams over MCP, in games without other players",
 		author = "Chris",
 		date = "December 2026",
 		license = "GNU GPL, v2 or later",
 		layer = 0,
-		enabled = false,
+		enabled = true,
 	}
 end
 
@@ -49,7 +49,7 @@ local function getEngineMatchID()
 end
 
 local function log(text)
-	Spring.Echo("[MCP Bridge] " .. text)
+	Spring.Echo("[MCP Listener] " .. text)
 end
 
 ---@return string? reason why this game may not be played over the bridge

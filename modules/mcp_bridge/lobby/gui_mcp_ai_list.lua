@@ -1,5 +1,5 @@
 -- An add-on for the BAR lobby, which is a program of its own: `bar-mcp --install-lobby` copies this file there, along
--- with the two files it includes. It lists the connected MCP clients in the lobby's "Choose AI" window. The match reads
+-- with the files it includes. It lists the connected MCP clients in the lobby's "Choose AI" window. The match reads
 -- the choice from the AI's options.
 
 local widget = widget ---@type Widget
@@ -17,6 +17,7 @@ function widget:GetInfo()
 end
 
 local ClientNames = VFS.Include("LuaMenu/mcp_bridge/client_names.lua", nil, VFS.RAW)
+local ClientSetup = VFS.Include("LuaMenu/mcp_bridge/client_setup.lua", nil, VFS.RAW)
 local Listener = VFS.Include("LuaMenu/mcp_bridge/listener.lua", nil, VFS.RAW)
 
 local PROTOCOL = 2
@@ -24,7 +25,23 @@ local DEFAULT_PORT = 51235
 local MCP_AI = "MCPAI"
 local ROW_PREFIX = "mcp:"
 local ANY_CLIENT = "any"
+local CONNECT_ROW = "mcp-connect"
 local FIRST_POSITION = 0.5 -- in the lobby's order of AIs, where the first has 1
+local SETUP_HELP = [[
+Connect an AI over MCP
+
+Copy the settings for your client. Claude starts the MCP server itself, and the server finds the game on port %d of this computer, so there is no address to enter.
+
+The server needs uv, from docs.astral.sh/uv.]]
+local DESKTOP_COPIED = [[
+Copied. In Claude Desktop, open Settings > Developer > Edit Config, paste it into the file and save. If the file has text already, merge the two. Then quit Claude Desktop and open it again.
+
+]]
+local CODE_COPIED = [[
+Copied. Run it in a terminal, then start a new Claude Code session.
+
+]]
+local NO_SERVER = "This version of the game has no MCP server. Play from the source code, as BAR.sdd."
 local WAITING = "The match has not started. The player is in the lobby, and can give you a team there."
 
 ---@class McpLobbyClient
@@ -82,6 +99,68 @@ local function addAi(window, clientKey, name)
 	window:HideWindow()
 end
 
+---@return integer
+local function getPort()
+	return Spring.GetConfigInt("MCPBridgePort", DEFAULT_PORT)
+end
+
+---How to connect an AI, with the settings to copy.
+---@param gameName string
+local function showSetup(gameName)
+	local Chili, Chobby = WG.Chili, WG.Chobby
+	local setup = ClientSetup.Get(gameName, getPort())
+	local popup
+	local dialog = Chili.Window:New({
+		x = 700,
+		y = 300,
+		width = 640,
+		height = 400,
+		caption = "",
+		resizable = false,
+		draggable = false,
+		parent = Chobby.lobbyInterfaceHolder,
+		classname = "main_window_small",
+	})
+	local text = Chili.TextBox:New({
+		x = 15,
+		right = 15,
+		y = 15,
+		bottom = 90,
+		objectOverrideFont = Chobby.Configuration:GetFont(2),
+		text = setup and string.format(SETUP_HELP, getPort()) or NO_SERVER,
+		parent = dialog,
+	})
+	local function addButton(x, width, caption, classname, onClick)
+		Chili.Button:New({
+			x = x,
+			width = width,
+			bottom = 1,
+			height = 70,
+			caption = caption,
+			objectOverrideFont = Chobby.Configuration:GetFont(2),
+			classname = classname,
+			OnClick = { onClick },
+			parent = dialog,
+		})
+	end
+	if setup then
+		addButton("0%", "38%", "Copy for Claude Desktop", "action_button", function()
+			Spring.SetClipboard(setup.desktop)
+			text:SetText(DESKTOP_COPIED .. setup.desktop)
+		end)
+		addButton("39%", "36%", "Copy for Claude Code", "action_button", function()
+			Spring.SetClipboard(setup.code)
+			text:SetText(CODE_COPIED .. setup.code)
+		end)
+	end
+	local function close()
+		dialog:Dispose()
+		popup:ClosePopup()
+	end
+	addButton("76%", "24%", "Close", "negative_button", close)
+	popup = Chobby.PriorityPopup(dialog, close)
+end
+
 ---@param window table
 ---@return boolean
 local function offersMcp(window)
@@ -98,8 +177,8 @@ local function offersMcp(window)
 	return false
 end
 
-local function addRow(window, clientKey, tooltip)
-	local button = WG.Chili.Button:New({
+local function newButton(tooltip, onClick)
+	return WG.Chili.Button:New({
 		x = 0,
 		y = 0,
 		width = "100%",
@@ -108,12 +187,14 @@ local function addRow(window, clientKey, tooltip)
 		classname = "button_small",
 		objectOverrideFont = WG.Chobby.Configuration:GetFont(3),
 		tooltip = tooltip,
-		OnClick = {
-			function(self)
-				addAi(window, clientKey, self.mcpName)
-			end,
-		},
+		OnClick = { onClick },
 	})
+end
+
+local function addRow(window, clientKey, tooltip)
+	local button = newButton(tooltip, function(self)
+		addAi(window, clientKey, self.mcpName)
+	end)
 	buttonsByWindow[window][clientKey] = button
 	window:AddRow({ button }, ROW_PREFIX .. clientKey)
 	return button
@@ -131,6 +212,16 @@ local function refresh(window)
 			end
 			return original(self, rowID)
 		end
+		local connectButton = newButton(
+			"How to connect Claude Desktop or Claude Code, with settings to copy.",
+			function()
+				local gameName = window.lobby:GetBattle(window.lobby:GetMyBattleID()).gameName
+				window:HideWindow()
+				showSetup(gameName)
+			end
+		)
+		connectButton:SetCaption("Connect an AI over MCP...")
+		window:AddRow({ connectButton }, CONNECT_ROW)
 	end
 
 	local buttons = buttonsByWindow[window]
@@ -143,6 +234,7 @@ local function refresh(window)
 		button:SetCaption(name .. (isInBattle(window, clientKey) and " (already has a team)" or " (MCP)"))
 	end
 	order[ROW_PREFIX .. ANY_CLIENT] = FIRST_POSITION + 0.1
+	order[CONNECT_ROW] = FIRST_POSITION + 0.2
 	local anyButton = buttons[ANY_CLIENT]
 		or addRow(
 			window,
@@ -207,7 +299,7 @@ end
 local function listen()
 	-- the player can open the lobby during a match, which needs the port even while its bridge is still off
 	if not listener and Spring.GetGameName() == "" then
-		listener = Listener.new(Spring.GetConfigInt("MCPBridgePort", DEFAULT_PORT), {
+		listener = Listener.new(getPort(), {
 			onLine = onLine,
 			onClose = onClose,
 			onStatus = function()

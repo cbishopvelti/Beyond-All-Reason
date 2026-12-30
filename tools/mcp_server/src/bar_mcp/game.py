@@ -28,7 +28,8 @@ MAX_WAITING_EVENTS = 1000
 
 NO_GAME = (
     "No game is connected. The player has to start a game with no other human players in it, with an AI over MCP or "
-    "Inactive AI on each team that an LLM should play, and turn on the MCP Bridge widget in the widget list (F11)."
+    "Inactive AI on each team that an LLM should play. The MCP Listener widget has to be on in the widget list (F11), as it "
+    "is by default."
 )
 
 
