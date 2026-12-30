@@ -41,6 +41,8 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 | `unit_kinds.lua` | Sorts unit types into kinds, and tells which need orders |
 | `build_sites.lua` | Where buildings are queued, so that new ones do not cancel them |
 | `enemy_memory.lua` | The enemy buildings that a team saw and cannot see now |
+| `missiles.lua` | The units that build and keep missiles, and the anti-nukes that cover a place |
+| `missile_flights.lua` | Follows each missile from its launch to where it ends, for the events |
 | `codes.lua` | The codes with which clients join |
 | `instructions.lua` | What each client is for, as the player wrote it |
 | `areas.lua` | Gathers units and features into areas |
@@ -174,6 +176,11 @@ the same area merge until they are sent, and `count` says how many there were.
 | `standing_order_fired` | `group`, `order` (its kind), `count`, `names`, `x`, `z`: units that a standing order set in motion, such as those that retreat or buildings to be replaced |
 | `standing_order_ended` | `group`, `order`, `reason` |
 | `group_empty` | `group`: its last unit is gone, and no factory feeds it. Its standing orders stay |
+| `missile_ready` | `unit_id`, `name`, `ready` (count): a unit has built a missile that is launched by order |
+| `missile_launched` | `unit_id`, `name`, `target_x`, `target_z`, `ready` (those left) |
+| `missile_result` | `unit_id`, `name`, `result` (`landed` or `intercepted`), `x`, `z` where it ended, `destroyed` (`{name: count}`, what the team saw it destroy) |
+| `enemy_nuke_launched` | `count`. No place, as the game tells the player only of the launch. Goes around `min_gap_seconds`, like `missile_result` |
+| `enemy_nuke_result` | `result`, `x`, `z`, `destroyed`: only when the team saw where it ended |
 
 `attackers` lists up to 10 enemies that did it, each with `unit_id`, `name`, `x` and `z`, and is left out when there are
 none. It names only those that the team sees at that moment, or remembers as buildings; `unknown_attacker` is `true` when
@@ -182,7 +189,7 @@ there were others.
 The server shortens updates for the LLM: see its [README](../../tools/mcp_server/README.md#updates).
 
 Defaults: `interval_seconds` 30, `min_gap_seconds` 10, `wake_on` `game_start`, `game_over`, `under_attack`,
-`unit_idle`, `unit_destroyed`, `factory_blocked`, `standing_order_ended`, `group_empty`. An `under_attack` that hit only unarmed buildings and economy wakes from
+`unit_idle`, `unit_destroyed`, `factory_blocked`, `standing_order_ended`, `group_empty`, and the missile and nuke events. An `under_attack` that hit only unarmed buildings and economy wakes from
 its third hit on.
 
 ## Methods
@@ -200,15 +207,15 @@ turrets find their own work, so they are never reported idle.
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `get_summary` | | `frame`, `time`, `paused`, `speed`, `started`, `over`, `team_id`, `faction`, `metal` and `energy` (each `current`, `storage`, `income`, `expense`, `pull`), `own_units` (`{name: count}`), `under_construction` (count), `idle_builders` and `idle_factories` (unit ID lists), `visible_enemies` (`{name: count}`, with radar contacts under `unknown`), `remembered_enemies` (`{name: count}`, buildings seen earlier and not visible now), `wind` |
+| `get_summary` | | `frame`, `time`, `paused`, `speed`, `started`, `over`, `team_id`, `faction`, `metal` and `energy` (each `current`, `storage`, `income`, `expense`, `pull`), `own_units` (`{name: count}`), `under_construction` (count), `idle_builders` and `idle_factories` (unit ID lists), `visible_enemies` (`{name: count}`, with radar contacts under `unknown`), `remembered_enemies` (`{name: count}`, buildings seen earlier and not visible now), `wind`, `missiles` (`{name: count}` of those ready in the team's launchers and anti-nukes, absent without any) |
 | `get_guide` | | `win_condition` of this match, `guide` (text), `siege_ranges` (the team's own) and `enemy_defence_ranges` (each `{name: range}`, absent while the faction is unknown) |
 | `get_map` | | `name`, `width`, `height`, `min_ground`, `max_ground`, `water` (boolean), `wind_min`, `wind_max`, `tidal`, `start_position` (`x`, `z`), `metal_map` (true where metal is everywhere, and `metal_spots` is empty), `metal_spots` and `geo_spots` (each `[x, z]` pairs under `free`, `own`, `ally` or `enemy`, by who holds the spot; an empty one is absent) |
 | `get_overview` | | `cell` (elmos), `terrain` and `enemies`, as [below](#the-overview) |
 | `get_path` | `unit_id` (own), `x`, `z` | `reachable`, `length` (elmos), `seconds` at full speed, `waypoints` (up to 6 `[x, z]`, the last where the path ends, which is short of `x`, `z` when that is not reachable), `guns` (`{name: count}` of the known enemy buildings whose range the path enters). Only `reachable` when no path was found. Aircraft fly straight, and get no `guns` |
 | `list_teams` | | `teams`: `team_id`, `ally_team_id`, `relation` (`self`, `ally`, `enemy`), `faction`, `is_ai`, `dead`, `name` |
 | `list_units` | `scope` (`own`, `ally`, `enemy`; default `own`), `kind` (`builder`, `factory`, `combat`, `building`, `economy`), `name`, `x`, `z`, `radius`, `detail` (`areas`, `ids`, `units`; default `areas`), `limit` (of areas or units; default 100, max 500) | `areas` or `units`, as [below](#lists-of-units); `total` (units), `truncated` |
-| `get_unit` | `unit_id` | A row of `units` plus `title`, `max_health`, `orders` (`command`, target or position), `build_options` (names), `fire_state`, `move_state`, `repeat`, as far as the team may see |
-| `get_unit_type` | `name` | `name`, `title`, `description`, `metal_cost`, `energy_cost`, `build_time`, `health`, `speed`, `sight`, `radar`, `build_power`, `build_range`, `metal_make`, `energy_make`, `max_range`, `dps` (without D-guns and paralyzers), `targets_air` (boolean), `kind`, `tech_level`, `footprint` (`x`, `z`), `build_options` |
+| `get_unit` | `unit_id` | A row of `units` plus `title`, `max_health`, `orders` (`command`, target or position), `build_options` (names), `fire_state`, `move_state`, `repeat`, `missiles`, as far as the team may see |
+| `get_unit_type` | `name` | `name`, `title`, `description`, `metal_cost`, `energy_cost`, `build_time`, `health`, `speed`, `sight`, `radar`, `build_power`, `build_range`, `metal_make`, `energy_make`, `max_range`, `dps` (without D-guns and paralyzers), `targets_air` (boolean), `missile` (`metal_cost`, `energy_cost`, `seconds`, `limit`, `launch_with`, `anti_nuke_range`), `kind`, `tech_level`, `footprint` (`x`, `z`), `build_options` |
 | `list_build_options` | `unit_id` | `options`: `name`, `title`, `kind`, `metal_cost`, `energy_cost`, `tech_level` |
 | `find_build_position` | `name`, `x`, `z`, `radius` (default 600, max 2000), `facing` (0 to 3, default 0) | `x`, `z`, `facing` of the nearest legal position that overlaps no building your builders have queued. Extractors go to the nearest free spot |
 | `list_groups` | `group` | `groups`, as [below](#groups-and-standing-orders); only the named one, with unit IDs, when `group` is given |
@@ -255,13 +262,26 @@ order fails only when no other is left.
 | `unload` | `x`, `z`, `radius` (default 100) |
 | `build` | `name`, `x`, `z`, `facing` (default 0) |
 | `produce` | `name`, `count` (default 1, max 100), `first` (default false): factories. Appended, or with `first` put behind the unit under construction and made once |
-| `dgun` | `target_id`, or `x`, `z` |
+| `dgun` | `target_id`, or `x`, `z`. Refused for units without such a weapon |
+| `stockpile` | `count`, from 0 to the limit of the unit type: how many missiles each unit keeps. As a state, it leaves the queue alone |
 | `stop` | A factory clears its production queue, and finishes the unit under construction |
 | `wait` | `enabled` (default true): false carries on. As a state, it leaves the queue alone |
 | `self_destruct` | Given again, it cancels the countdown |
 | `fire_state` | `state`: `hold_fire`, `return_fire`, `fire_at_will` |
 | `move_state` | `state`: `hold_position`, `maneuver`, `roam` |
 | `repeat`, `on_off`, `cloak` | `enabled` (boolean) |
+
+### Missiles
+
+Some units build missiles one by one and keep them: nukes, EMP and Juno missiles, and anti-nuke rockets. The game keeps
+building them up to a number wanted, which starts at the unit's limit and which `stockpile` changes. `missiles` of
+`get_unit` has `ready`, `wanted`, `limit`, `progress` of the next one (0 to 1) and `launch_with`, the command that launches
+one: `attack` for a silo, `dgun` for a unit that has other guns too, absent when none is needed. Drones are left out.
+
+An order to launch waits until a missile is ready. Its result has `launch`: `ready`, `next_progress` when none is, and for
+a nuke `covered_by`, `{name: count}` of the enemy anti-nukes that the team sees or remembers within reach of the target.
+
+An anti-nuke shows in the end of the missile: one that ends more than 200 elmos over the ground was intercepted.
 
 ### The overview
 

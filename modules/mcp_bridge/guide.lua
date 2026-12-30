@@ -19,6 +19,8 @@ local WIN_CONDITIONS = {
 -- By faction prefix. {role} in the text becomes the name of the reader's own unit.
 local UNITS = {
 	arm = {
+		silo = "armsilo",
+		antinuke = "armamd",
 		wind = "armwin",
 		solar = "armsolar",
 		extractor = "armmoho",
@@ -31,6 +33,8 @@ local UNITS = {
 		rocket = "armmerl",
 	},
 	cor = {
+		silo = "corsilo",
+		antinuke = "corfmd",
 		wind = "corwin",
 		solar = "corsolar",
 		extractor = "cormoho",
@@ -43,6 +47,8 @@ local UNITS = {
 		rocket = "corvroc",
 	},
 	leg = {
+		silo = "legsilo",
+		antinuke = "legabm",
 		wind = "legwin",
 		solar = "legsolar",
 		extractor = "legmoho",
@@ -91,6 +97,9 @@ Against a fortified position:
 2. Outrange it: `siege_ranges`. Rocket trucks{rocket} beat most defences, but not the heaviest plasma guns; those need the longer-ranged ones. Siege units need sight of the target and guards.
 3. Bomb it{bomber}, if it has little anti-air. Flak, missiles and fighters shred bombers, so scout for them first.
 Plasma shields{shield} stop cannon shells, yours and long-range ones, until drained. Rockets, lasers and bombs pass.
+
+NUKES
+A silo{silo} can end a base from anywhere, but an anti-nuke{antinuke} stops each missile aimed near it while it has rockets. Scout for them before you build a silo or pick a target. Build your own by your base once the enemy may have a silo. Both build missiles by themselves, and those cost a lot: `stockpile` sets how many.
 
 DEFEND
 Put a turret or two at outer extractors, anti-air at home before enemy bombers come, and your commander behind the front: it fights well early, and is a target later.
