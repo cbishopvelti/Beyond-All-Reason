@@ -69,7 +69,15 @@ describe("MCP Bridge gadget", function()
 					end,
 				}),
 			},
-			CMD = { WAIT = 5, STOCKPILE = 100, ANY = 0xF00D },
+			CMD = {
+				WAIT = 5,
+				STOCKPILE = 100,
+				ANY = 0xF00D,
+				FIGHT = 16,
+				ATTACK = 20,
+				AREA_ATTACK = 21,
+				MANUALFIRE = 105,
+			},
 			GG = {
 				SetStockpileTarget = function(...)
 					stockpileTargets[#stockpileTargets + 1] = { ... }

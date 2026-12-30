@@ -257,7 +257,7 @@ estimates without a source.
 | Method | Params | Result |
 | --- | --- | --- |
 | `give_orders` | `orders`, a list of up to 100 | `results`, one per order in the same sequence: `ok`, `units` (count), `error`, `skipped`, the IDs that are dead or not the team's, and `retreating`, how many of a `group` were left out |
-| `set_group` | `group`, `add`, `remove`, `join_from`, `join_kind`, `retreat`, `attack_when_gathered`, `defend`, `rebuild`, `claim_metal`, `cancel`, `disband` | The group, as [below](#groups-and-standing-orders), and `skipped` for the IDs in `add` that are dead or not the team's |
+| `set_group` | `group`, `add`, `remove`, `join_from`, `join_kind`, `retreat`, `attack_when_gathered`, `defend`, `scout`, `avoid_guns`, `balance_economy`, `rebuild`, `claim_metal`, `reclaim`, `cancel`, `disband` | The group, as [below](#groups-and-standing-orders), and `skipped` for the IDs in `add` that are dead or not the team's |
 | `set_updates` | `interval_seconds` (5 to 600), `min_gap_seconds` (1 to 120), `wake_on` (event names); each optional | The settings now in force |
 | `set_game_speed` | `speed` (0.1 to 20), `paused` (boolean); each optional | `requested`, the params as applied. Refused while more than one client has a team, or the client plays another team than the local player's while that player is in the game |
 
@@ -353,24 +353,32 @@ has one kind:
 | --- | --- | --- |
 | `retreat` | `x`, `z`, `below` (default 0.3), `until` (default 0.9) | A member whose health falls under `below` moves to the place, and rejoins the others at `until` |
 | `attack_when_gathered` | `count`, `x`, `z`, `target_x`, `target_z`, `repeat` (default false) | The members gather. Once `count` are there, all of these fight their way to the target. Ends then, unless it repeats |
-| `defend` | `x`, `z`, `radius` (max 5000) | The members wait at the place, and fight visible enemies within the radius |
+| `defend` | `x`, `z`, `radius` (max 5000), `help_radius` | The members wait at the place, and fight visible enemies within the radius. With `help_radius`, they also go to a constructor or commander of the team that an enemy hits within that distance of the place. Of several such groups the nearest goes |
+| `scout` | `x`, `z`, `radius` (all three left out: the whole map), `every` (30 to 3600 seconds, default 120) | Each member goes to the nearest place that was out of sight for that long and that no other goes to, and home when none is left. Where a scout is lost, none goes for 5 minutes |
+| `avoid_guns` | `min_range` (default 800, max 2500) | Members that do not fly stop 150 elmos before the reach of a known enemy defence with at least that range, and wait where they last were safe. Guns that reach further than 2500 are ignored, because they reach most of the map |
+| `balance_economy` | `x`, `z`, `radius` (max 2000), `power` and `build_power` (buildings; at least one), `limit` (default 10, max 100) | Idle builders put up `power` when energy would run out within 30 seconds, and `build_power` when metal is above 60% of storage and rising. One building at a time, with all of them on it. Ends at the limit, or when no place is left |
 | `rebuild` | `unit_ids` (buildings) | Idle builders replace these buildings when they are destroyed. Given again, it adds buildings |
 | `claim_metal` | `name` (an extractor), `x`, `z`, `radius` | Idle builders put extractors on the free metal spots within the radius |
+| `reclaim` | `x`, `z`, `radius` | Idle builders reclaim features with metal within the radius, up to 5 in a trip, unless the metal storage is almost full |
 
-A group has one standing order of each kind, and not both `defend` and `attack_when_gathered`. `cancel` takes a list
+A group has one standing order of each kind, and only one of `defend`, `attack_when_gathered` and `scout`. Builders look
+for work in the order `balance_economy`, `rebuild`, `claim_metal`, `reclaim`. `cancel` takes a list
 of kinds. A unit is in one group at most, and adding it to another moves it. `join_from` lists factories whose new units
 of `join_kind` (`combat`, the default, or `builder`) join by themselves. A call with an error changes nothing.
 
 Who goes first:
 
 - A direct order, from the client or from a person who shares the team, wins over standing orders. The unit no longer
-  gathers or defends until `add` names it again, and one that was retreating does not retreat again before it has
+  gathers, defends or scouts until `add` names it again, and one that was retreating does not retreat again before it has
   recovered. Setting a fire state or another state changes nothing here.
 - An order to a `group` leaves out the members that are retreating.
+- `avoid_guns` lets a client's `fight` or `attack` go ahead when it leads to a place within the gun's reach, and stops
+  all else. A unit that a person ordered is left alone until the client orders it again.
 - Builders stay away while armed enemies, or enemy defences seen earlier, reach the site.
 - A building that the team removes on purpose is no longer rebuilt, and an upgrade takes the place of the old one.
 
-Idle builders with `rebuild` or `claim_metal` are not reported idle, except when no metal spot is left to claim.
+Idle builders with such work are not reported idle, except for `claim_metal` when no spot is left to claim. Scouting
+itself is not reported: what the scouts find comes as `enemy_spotted`.
 
 Each group in the results has:
 
@@ -381,7 +389,7 @@ Each group in the results has:
 | `x`, `z`, `health` | The centre and the mean health of its units. `health` is 0 to 1, left out when it rounds to 1 |
 | `orders` | `{order: count}`, `none` included |
 | `join_from`, `join_kind` | Present when factories feed the group |
-| `standing_orders` | By kind, the fields it was given and how far it is: `retreating` (unit IDs), `gathered` and `on_the_way`, `defenders` and `fighting`, `buildings` (count) and `missing`, `under_way` and `open_spots` |
+| `standing_orders` | By kind, the fields it was given and how far it is: `retreating` (unit IDs), `gathered` and `on_the_way`, `defenders` and `fighting`, `buildings` (count) and `missing`, `under_way` with `open_spots`, `wrecks_left` or `overdue` places, `guns` known and units `held`, `built` and `building`, and `waiting_for`, why nothing happens |
 
 Groups belong to the client's seat. They last until the client leaves the team, and survive a reload of LuaUI.
 

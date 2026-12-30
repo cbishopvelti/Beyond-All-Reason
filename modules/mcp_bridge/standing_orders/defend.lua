@@ -6,6 +6,15 @@ local REDIRECT_FRAMES = 3 * GAME_SPEED
 local REDIRECT_DISTANCE = 300 -- elmos
 local ALL_CLEAR_FRAMES = 5 * GAME_SPEED
 local UNKNOWN_UNIT = "unknown"
+local CALL_RADIUS = 800 -- elmos
+local CALL_FRAMES = 60 * GAME_SPEED -- since the last hit
+local ARRIVED_RADIUS = 400 -- elmos
+
+---@class McpCallForHelp a builder under attack
+---@field name string
+---@field x number
+---@field z number
+---@field frame integer
 
 local Defend = {} ---@type McpStandingOrder
 
@@ -18,44 +27,91 @@ function Defend.read(params)
 	if type(radius) ~= "number" or radius <= 0 or radius > MAX_RADIUS then
 		return nil, "radius must be a number up to " .. MAX_RADIUS
 	end
-	return { x = x, z = z, radius = radius }
-end
-
-function Defend.start(troops)
-	for _, member in ipairs(troops.members) do
-		member.isReleased = false
-		if not member.retreat then
-			member.sentFrame = nil
-		end
+	local helpRadius = params.help_radius
+	if helpRadius ~= nil and (type(helpRadius) ~= "number" or helpRadius <= 0) then
+		return nil, "help_radius must be a positive number"
 	end
+	return { x = x, z = z, radius = radius, helpRadius = helpRadius }
 end
 
+Defend.start = Troops.CallTogether
+
+---@param teamID TeamID
+---@param x number
+---@param z number
+---@param radius number
+---@return UnitID? enemyID the one nearest to the middle of the area
+local function findIntruder(teamID, x, z, radius)
+	return (Troops.GetNearest(Troops.GetEnemies(teamID, x, z, radius), x, z))
+end
+
+---How far the group is from a builder that calls for help, or nil when it does not come.
 ---@param troops McpTroops
----@return McpGroupMember[]
-local function getDefenders(troops)
-	return table.filterArray(troops.members, function(member)
-		return not member.isReleased and not member.retreat and Troops.GetType(member.unitID).isMobile
-	end)
+---@param order table
+---@param call McpCallForHelp
+---@return number? distance
+function Defend.GetDistanceTo(troops, order, call)
+	local defenders = Troops.GetReady(troops)
+	if
+		not order.helpRadius
+		or not defenders[1]
+		or math.distance2dSquared(call.x, call.z, order.x, order.z) > order.helpRadius * order.helpRadius
+	then
+		return nil
+	end
+	local current = order.call
+	if current then
+		local isSame = math.distance2dSquared(call.x, call.z, current.x, current.z) <= CALL_RADIUS * CALL_RADIUS
+		return isSame and 0 or nil
+	elseif order.alarm then
+		return nil
+	end
+	local sumX, sumZ = 0, 0
+	for _, member in ipairs(defenders) do
+		local x, _, z = Spring.GetUnitPosition(member.unitID)
+		sumX, sumZ = sumX + x, sumZ + z
+	end
+	return math.sqrt(math.distance2dSquared(call.x, call.z, sumX / #defenders, sumZ / #defenders))
+end
+
+---Whether nobody needs the group there any more.
+---@param troops McpTroops
+---@param defenders McpGroupMember[]
+---@param call McpCallForHelp
+---@return boolean
+local function isAnswered(troops, defenders, call)
+	if troops.frame - call.frame >= CALL_FRAMES then
+		return true
+	end
+	return not findIntruder(troops.teamID, call.x, call.z, CALL_RADIUS)
+		and table.any(defenders, function(member)
+			return Troops.GetDistance(member.unitID, call.x, call.z) <= ARRIVED_RADIUS
+		end)
 end
 
 ---@param troops McpTroops
 ---@param order table
----@return UnitID? enemyID the one nearest to the middle of the area
-local function findIntruder(troops, order)
-	local nearest, nearestDistance
-	for _, unitID in ipairs(Troops.GetEnemies(troops.teamID, order.x, order.z, order.radius)) do
-		local distance = Troops.GetDistance(unitID, order.x, order.z)
-		if not nearest or distance < nearestDistance then
-			nearest, nearestDistance = unitID, distance
-		end
+---@param defenders McpGroupMember[]
+---@return { name: string, x: number, z: number }? target what the group goes to fight, enemies in its own area first
+local function findTarget(troops, order, defenders)
+	local call = order.call
+	if call and isAnswered(troops, defenders, call) then
+		order.call, call = nil, nil
 	end
-	return nearest
+	local enemyID = findIntruder(troops.teamID, order.x, order.z, order.radius)
+		or call and findIntruder(troops.teamID, call.x, call.z, CALL_RADIUS)
+	if enemyID then
+		local x, _, z = Spring.GetUnitPosition(enemyID)
+		local unitDefID = Spring.GetUnitDefID(enemyID)
+		return { name = unitDefID and Troops.GetDefType(unitDefID).name or UNKNOWN_UNIT, x = x, z = z }
+	end
+	return call
 end
 
 function Defend.tick(troops, order)
-	local defenders = getDefenders(troops)
-	local intruderID = findIntruder(troops, order)
-	if not intruderID then
+	local defenders = Troops.GetReady(troops)
+	local target = findTarget(troops, order, defenders)
+	if not target then
 		if order.alarm then
 			if troops.frame - order.alarm.seenFrame < ALL_CLEAR_FRAMES then
 				return
@@ -73,11 +129,10 @@ function Defend.tick(troops, order)
 		return
 	end
 
-	local x, _, z = Spring.GetUnitPosition(intruderID)
+	local x, z = target.x, target.z
 	local alarm = order.alarm
 	if not alarm then
-		local unitDefID = Spring.GetUnitDefID(intruderID)
-		troops.report("defend", unitDefID and Troops.GetDefType(unitDefID).name or UNKNOWN_UNIT, x, z)
+		troops.report("defend", target.name, x, z)
 		alarm = { x = x, z = z, beganFrame = troops.frame }
 		order.alarm = alarm
 	elseif math.distance2dSquared(x, z, alarm.x, alarm.z) > REDIRECT_DISTANCE * REDIRECT_DISTANCE then
@@ -89,7 +144,7 @@ function Defend.tick(troops, order)
 		if sentFrame < alarm.beganFrame then
 			return true
 		end
-		return troops.frame - sentFrame >= REDIRECT_FRAMES and troops.isIdle(member.unitID)
+		return not member.heldBy and troops.frame - sentFrame >= REDIRECT_FRAMES and troops.isIdle(member.unitID)
 	end)
 	Troops.Send(troops, called, CMD.FIGHT, x, z)
 end
@@ -105,7 +160,8 @@ function Defend.describe(troops, order)
 		x = order.x,
 		z = order.z,
 		radius = order.radius,
-		defenders = #getDefenders(troops),
+		help_radius = order.helpRadius,
+		defenders = #Troops.GetReady(troops),
 		fighting = order.alarm ~= nil,
 	}
 end

@@ -8,6 +8,8 @@ local CROWD_RADIUS, CROWD_RADIUS_PER_ROOT = 200, 40 -- elmos
 ---@class McpUnitType
 ---@field name string
 ---@field isMobile boolean
+---@field canFly boolean
+---@field canReclaim boolean
 ---@field range number 0 when unarmed
 ---@field isFactory boolean
 ---@field extractsMetal boolean
@@ -17,6 +19,13 @@ local CROWD_RADIUS, CROWD_RADIUS_PER_ROOT = 200, 40 -- elmos
 ---@field unitID UnitID
 ---@field retreat "away"|"overruled"|nil overruled until it has recovered, because a direct order came after
 ---@field isReleased boolean whether it no longer waits where the group gathers or defends
+---@field isWithPerson boolean? whether its last direct order came from a person
+---@field orderedFrame integer? when it last got a direct order
+---@field heldBy UnitID? the gun that it was stopped in front of
+---@field safeX number? where it last was out of reach of guns to avoid
+---@field safeZ number?
+---@field isAtHome boolean? false while it scouts
+---@field home { x: number, z: number }? where it goes after scouting
 ---@field sentFrame integer? when it was last sent to where it waits
 
 ---@class McpTroops what the standing orders need of a group and its team
@@ -25,7 +34,7 @@ local CROWD_RADIUS, CROWD_RADIUS_PER_ROOT = 200, 40 -- elmos
 ---@field members McpGroupMember[] finished and alive, by unit ID
 ---@field orders table<string, table> the group's standing orders by kind
 ---@field isTaken table<UnitID, true> builders that have got work in this turn
----@field command fun(unitIDs: UnitID[], commandID: integer, params: number[])
+---@field command fun(unitIDs: UnitID[], commandID: integer, params: number[], isQueued: boolean?)
 ---@field isIdle fun(unitID: UnitID): boolean
 ---@field report fun(kind: string, unitName: string, x: number, z: number) that the standing order did something
 ---@field finish fun(kind: string, reason: string)
@@ -52,6 +61,8 @@ function Troops.GetDefType(unitDefID)
 		unitType = {
 			name = unitDef.name,
 			isMobile = (unitDef.speed or 0) > 0,
+			canFly = unitDef.canFly or false,
+			canReclaim = unitDef.canReclaim or false,
 			range = unitDef.maxWeaponRange or 0,
 			isFactory = unitDef.isFactory or false,
 			extractsMetal = (unitDef.extractsMetal or 0) > 0,
@@ -101,6 +112,22 @@ function Troops.GetDistance(unitID, x, z)
 	return math.sqrt(math.distance2dSquared(unitX, unitZ, x, z))
 end
 
+---@param unitIDs UnitID[]
+---@param x number
+---@param z number
+---@return UnitID?
+---@return number? distance
+function Troops.GetNearest(unitIDs, x, z)
+	local nearest, nearestDistance
+	for _, unitID in ipairs(unitIDs) do
+		local distance = Troops.GetDistance(unitID, x, z)
+		if not nearest or distance < nearestDistance then
+			nearest, nearestDistance = unitID, distance
+		end
+	end
+	return nearest, nearestDistance
+end
+
 ---@param count integer
 ---@return number radius
 function Troops.GetCrowdRadius(count)
@@ -121,6 +148,26 @@ function Troops.GetEnemies(teamID, x, z, radius)
 	end)
 end
 
+---Has all members take part again in what the group does.
+---@param troops McpTroops
+function Troops.CallTogether(troops)
+	for _, member in ipairs(troops.members) do
+		member.isReleased, member.heldBy = false, nil
+		if not member.retreat then
+			member.sentFrame = nil
+		end
+	end
+end
+
+---The members that take part in what the group does.
+---@param troops McpTroops
+---@return McpGroupMember[]
+function Troops.GetReady(troops)
+	return table.filterArray(troops.members, function(member)
+		return not member.isReleased and not member.retreat and Troops.GetType(member.unitID).isMobile
+	end)
+end
+
 ---Whether the unit has yet to be sent to the point, or has stopped short of it.
 ---@param troops McpTroops
 ---@param member McpGroupMember
@@ -129,7 +176,9 @@ end
 ---@param z number
 ---@return boolean
 function Troops.NeedsSending(troops, member, radius, x, z)
-	if not member.sentFrame then
+	if member.heldBy then
+		return false
+	elseif not member.sentFrame then
 		return true
 	end
 	return troops.frame - member.sentFrame >= RESEND_FRAMES
@@ -146,7 +195,7 @@ function Troops.Send(troops, members, commandID, x, z)
 	if members[1] then
 		local unitIDs = {}
 		for i, member in ipairs(members) do
-			member.sentFrame = troops.frame
+			member.sentFrame, member.heldBy = troops.frame, nil
 			unitIDs[i] = member.unitID
 		end
 		troops.command(unitIDs, commandID, Troops.ToPosition(x, z))

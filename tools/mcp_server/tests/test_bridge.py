@@ -117,7 +117,7 @@ def test_standing_orders_reach_the_game_as_given():
     async def scenario():
         async with match() as (_, player, client):
             attack = {"count": 10, "x": 5, "z": 6, "target_x": 7, "target_z": 8, "repeat": True}
-            group = {"group": "army", "join_from": [9], "retreat": {"x": 1, "z": 2}, "attack_when_gathered": attack}
+            group = {"group": "army", "join_from": [9], "avoid_guns": {}, "attack_when_gathered": attack}
             _, request = await asyncio.gather(call(client, "set_group", **group), player.answer(ok=True, result={}))
             assert request["method"] == "set_group"
             assert request["params"] == group

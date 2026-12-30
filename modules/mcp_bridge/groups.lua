@@ -1,14 +1,18 @@
 -- The groups that a client puts its units in, and the standing orders of each. Runs in the gadget's unsynced half, as
 -- the client's team.
 
+local Defend = require("modules/mcp_bridge/standing_orders/defend")
 local OrderMessage = require("modules/mcp_bridge/order_message")
 local OrderNames = require("modules/mcp_bridge/order_names")
 local StandingOrders = require("modules/mcp_bridge/standing_orders")
+local Troops = require("modules/mcp_bridge/standing_orders/troops")
 local UnitKinds = require("modules/mcp_bridge/unit_kinds")
 
 local MAX_GROUPS = 50
 local MAX_NAME_LENGTH = 40
 local NO_ORDER = "none"
+-- Each has all of the group go somewhere, so a group can have only one.
+local POSTS = { "defend", "attack_when_gathered", "scout" }
 local JOIN_KINDS = { combat = true, builder = true }
 
 local KINDS, SEQUENCE = StandingOrders.KINDS, StandingOrders.SEQUENCE
@@ -29,6 +33,7 @@ local KINDS, SEQUENCE = StandingOrders.KINDS, StandingOrders.SEQUENCE
 ---@field private teamID TeamID
 ---@field private callbacks McpGroupsCallbacks
 ---@field private groups table<string, McpGroup>
+---@field private calls table<UnitID, McpCallForHelp> from builders that were hit since the last turn
 ---@field private groupByUnitID table<UnitID, McpGroup> a unit is in one group at most
 local Groups = {}
 Groups.__index = Groups
@@ -42,7 +47,7 @@ end
 ---@param teamID TeamID
 ---@return McpGroups
 function Groups.new(teamID)
-	return setmetatable({ teamID = teamID, groups = {}, groupByUnitID = {} }, Groups)
+	return setmetatable({ teamID = teamID, groups = {}, groupByUnitID = {}, calls = {} }, Groups)
 end
 
 ---To be called before anything else.
@@ -111,13 +116,13 @@ function Groups:getTroops(group)
 		orders = group.orders,
 		isTaken = {},
 		isIdle = self.callbacks.isIdle,
-		command = function(unitIDs, commandID, params)
+		command = function(unitIDs, commandID, params, isQueued)
 			Spring.SendLuaRulesMsg(OrderMessage.Encode({
 				teamID = self.teamID,
 				unitIDs = unitIDs,
 				commandID = commandID,
 				params = params,
-				options = {},
+				options = isQueued and { "shift" } or {},
 			}))
 		end,
 		report = function(kind, unitName, x, z)
@@ -190,6 +195,7 @@ end
 
 ---To be called once a second.
 function Groups:tick()
+	self:answerCalls()
 	for _, name in ipairs(table.sortedKeys(self.groups)) do
 		local group = self.groups[name]
 		self:prune(group)
@@ -233,14 +239,48 @@ function Groups:onDestroyed(unitID, damageID)
 	end
 end
 
+---To be called when an enemy hits one of the team's units.
+---@param unitID UnitID
+function Groups:onHit(unitID)
+	local unitDefID = Spring.GetUnitDefID(unitID)
+	local unitType = unitDefID and Troops.GetDefType(unitDefID)
+	if unitType and unitType.isMobile and UnitKinds.GetKind(unitDefID) == "builder" then
+		local x, _, z = Spring.GetUnitPosition(unitID)
+		self.calls[unitID] = { name = unitType.name, x = x, z = z, frame = Spring.GetGameFrame() }
+	end
+end
+
+---Sends the nearest group that helps builders to each one that was hit.
+---@private
+function Groups:answerCalls()
+	for _, unitID in ipairs(table.sortedKeys(self.calls)) do
+		local call = self.calls[unitID]
+		local nearest, nearestDistance
+		for _, name in ipairs(table.sortedKeys(self.groups)) do
+			local group = self.groups[name]
+			local order = group.orders.defend
+			local distance = order and Defend.GetDistanceTo(self:getTroops(group), order, call)
+			if distance and (not nearest or distance < nearestDistance) then
+				nearest, nearestDistance = order, distance
+			end
+		end
+		if nearest then
+			nearest.call = call
+		end
+	end
+	self.calls = {}
+end
+
 ---An order from the client or a person goes before what the group does by itself.
 ---@param unitIDs UnitID[]
-function Groups:onDirectOrder(unitIDs)
+---@param isByPerson boolean
+function Groups:onDirectOrder(unitIDs, isByPerson)
 	for _, unitID in ipairs(unitIDs) do
 		local group = self.groupByUnitID[unitID]
 		if group then
 			local member = group.members[unitID]
-			member.isReleased = true
+			member.isReleased, member.isWithPerson, member.heldBy = true, isByPerson, nil
+			member.orderedFrame = Spring.GetGameFrame()
 			if member.retreat then
 				member.retreat = "overruled"
 			end
@@ -363,8 +403,9 @@ function Groups:readChanges(group, params)
 	local function isActive(kind)
 		return changes.orders[kind] or (group.orders[kind] and not table.contains(lists.cancel, kind))
 	end
-	if isActive("defend") and isActive("attack_when_gathered") then
-		return nil, "A group gathers for an attack or defends, not both. Put one in cancel, or make two groups"
+	if #table.filterArray(POSTS, isActive) > 1 then
+		return nil,
+			"A group does only one of " .. table.concat(POSTS, ", ") .. ". Put the other in cancel, or make two groups"
 	end
 	return changes
 end
