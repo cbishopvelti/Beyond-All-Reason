@@ -1,0 +1,491 @@
+local widget = widget ---@type Widget
+
+function widget:GetInfo()
+	return {
+		name = "MCP Panel",
+		desc = "Shows which AI connected over MCP plays which team, and lets you change it. Hidden while MCP Bridge is off",
+		author = "Chris",
+		date = "December 2026",
+		license = "GNU GPL, v2 or later",
+		layer = -10,
+		enabled = true,
+	}
+end
+
+local FittedText = require("luaui/Include/keybind_text")
+
+---@class McpPanelTeam
+---@field teamID integer
+---@field name string
+---@field isOwn boolean
+---@field clientID integer?
+
+---@class McpPanelClient
+---@field clientID integer
+---@field name string
+---@field teamID integer?
+
+---@class McpPanelRect
+---@field left number
+---@field bottom number
+---@field right number
+---@field top number
+
+---@class McpPanelRow
+---@field team McpPanelTeam
+---@field area McpPanelRect
+---@field selector McpPanelRect
+
+---@class McpPanelOption
+---@field client McpPanelClient? nil frees the team
+---@field area McpPanelRect
+
+local mathFloor = math.floor
+local mathMax = math.max
+local mathMin = math.min
+local isInRect = math.isInRect
+
+local BLUR_NAME = "mcppanel"
+local CLICK_SOUND = "LuaUI/Sounds/buildbar_waypoint.wav"
+local ROW_HEIGHT = 0.024 -- of the view height at ui_scale 1, as is the width
+local PANEL_WIDTH = 0.32
+local FONT_SIZE = 0.56 -- of the row height
+local SELECTOR_WIDTH = 0.5 -- of the panel width
+local ARROW_ROOM = 1.1 -- of the row height: the end of a selector, where its arrow is
+local DIM_TEXT = "\255\170\170\170"
+local WARNING_TEXT = "\255\255\190\110"
+
+local font ---@type table
+local viewWidth, viewHeight = 0, 0
+local rowHeight, panelWidth, padding, fontSize = 0, 0, 0, 0
+
+-- The top right corner, as fractions of the view, so that the panel grows down and to the left.
+local cornerX, cornerY = 0.995, 0.72
+local collapsed = false
+local grabX, grabY ---@type number?, number? from the mouse to the corner while dragging
+
+local bridge ---@type table? the WG.mcpBridge that the fields below were read from
+local version ---@type number?
+local teams = {} ---@type McpPanelTeam[]
+local clients = {} ---@type McpPanelClient[]
+local status = { listening = false, port = 0 } ---@type { listening: boolean, port: integer, problem: string? }
+
+local panelArea ---@type McpPanelRect
+local headerArea ---@type McpPanelRect
+local toggleArea ---@type McpPanelRect
+local rows = {} ---@type McpPanelRow[]
+local notes = {} ---@type string[] lines below the teams
+local openTeamID ---@type integer? the team whose menu is open
+local menuArea ---@type McpPanelRect?
+local options = {} ---@type McpPanelOption[]
+
+local displayList ---@type integer?
+local blurList ---@type integer?
+
+-- Names come from other programs and players: a color code or line break in one would spoil the text after it.
+local function cleanName(name)
+	return (string.stripColorCodes(name):gsub("%c", " "))
+end
+
+---@param area McpPanelRect
+local function isOver(area, x, y)
+	return isInRect(x, y, area.left, area.bottom, area.right, area.top)
+end
+
+---@param clientID integer?
+---@return McpPanelClient?
+local function getClient(clientID)
+	for _, client in ipairs(clients) do
+		if client.clientID == clientID then
+			return client
+		end
+	end
+end
+
+---@return string[]
+local function getNotes()
+	local text = {}
+	if #teams == 0 then
+		text[#text + 1] = DIM_TEXT .. BAR.I18N("ui.mcpPanel.noTeams")
+	end
+	if status.problem then
+		text[#text + 1] = WARNING_TEXT .. BAR.I18N("ui.mcpPanel.problem", { problem = cleanName(status.problem) })
+	elseif status.listening and #clients == 0 then
+		text[#text + 1] = DIM_TEXT .. BAR.I18N("ui.mcpPanel.noClients", { port = status.port })
+	end
+	local waiting = {}
+	for _, client in ipairs(clients) do
+		if not client.teamID then
+			waiting[#waiting + 1] = cleanName(client.name)
+		end
+	end
+	if #waiting > 0 then
+		text[#text + 1] = DIM_TEXT .. BAR.I18N("ui.mcpPanel.waiting", { names = table.concat(waiting, ", ") })
+	end
+
+	local lines = {} ---@type string[]
+	for _, note in ipairs(text) do
+		local color, words = note:sub(1, 4), note:sub(5)
+		for _, line in ipairs(FittedText.wrap(font, words, panelWidth - 4 * padding, fontSize)) do
+			lines[#lines + 1] = color .. FittedText.fit(font, line, panelWidth - 4 * padding, fontSize)
+		end
+	end
+	return lines
+end
+
+---@param row McpPanelRow
+local function layOutMenu(row)
+	local selector = row.selector
+	local height = (#clients + 1) * rowHeight + 2 * padding
+	local bottom = selector.bottom - height
+	if bottom < 0 then
+		bottom = mathMax(0, mathMin(selector.top, viewHeight - height))
+	end
+	menuArea = { left = selector.left, bottom = bottom, right = selector.right, top = bottom + height }
+	options = {}
+	for i = 0, #clients do
+		local top = bottom + height - padding - i * rowHeight
+		options[i + 1] = {
+			client = clients[i],
+			area = {
+				left = selector.left + padding,
+				bottom = top - rowHeight,
+				right = selector.right - padding,
+				top = top,
+			},
+		}
+	end
+end
+
+local function layOut()
+	notes = collapsed and {} or getNotes()
+	local shownTeams = collapsed and {} or teams
+	local height = (1 + #shownTeams + #notes) * rowHeight + 2 * padding
+	local right = mathFloor(mathMin(viewWidth, mathMax(panelWidth, cornerX * viewWidth)))
+	local top = mathFloor(mathMin(viewHeight, mathMax(height, cornerY * viewHeight)))
+	local left = right - panelWidth
+	panelArea = { left = left, bottom = top - height, right = right, top = top }
+	headerArea = { left = left, bottom = top - padding - rowHeight, right = right, top = top }
+	toggleArea = {
+		left = right - padding - rowHeight,
+		bottom = headerArea.bottom,
+		right = right - padding,
+		top = top - padding,
+	}
+
+	rows, menuArea, options = {}, nil, {}
+	for i, team in ipairs(shownTeams) do
+		local rowTop = headerArea.bottom - (i - 1) * rowHeight
+		local row = {
+			team = team,
+			area = { left = left + padding, bottom = rowTop - rowHeight, right = right - padding, top = rowTop },
+			selector = {
+				left = right - padding * 2 - mathFloor(panelWidth * SELECTOR_WIDTH),
+				bottom = rowTop - rowHeight + padding,
+				right = right - padding * 2,
+				top = rowTop - padding,
+			},
+		}
+		rows[i] = row
+		if team.teamID == openTeamID then
+			layOutMenu(row)
+		end
+	end
+	if not menuArea then
+		openTeamID = nil
+	end
+end
+
+---@param area McpPanelRect
+local function printLine(text, left, right, area)
+	local fitted = FittedText.fit(font, text, right - left, fontSize)
+	font:Print(fitted, left, FittedText.baseline(font, area.bottom, area.top, fontSize), fontSize, "o")
+end
+
+---@param area McpPanelRect
+---@param corner number
+---@param bottomColor rgba?
+---@param topColor rgba?
+local function drawRect(area, corner, bottomColor, topColor)
+	local drawRound = WG.FlowUI.Draw.RectRound
+	drawRound(area.left, area.bottom, area.right, area.top, corner, 1, 1, 1, 1, bottomColor, topColor)
+end
+
+---@param teamID integer
+---@param left number
+---@param area McpPanelRect the line it stands on
+local function drawTeamColor(teamID, left, area)
+	local red, green, blue = Spring.GetTeamColor(teamID)
+	---@cast red number
+	---@cast green number
+	---@cast blue number
+	local size = mathFloor(rowHeight * 0.5)
+	local bottom = mathFloor((area.bottom + area.top - size) / 2)
+	local square = { left = left, bottom = bottom, right = left + size, top = bottom + size }
+	drawRect(square, size * 0.2, { red * 0.7, green * 0.7, blue * 0.7, 1 }, { red, green, blue, 1 })
+end
+
+local function drawPanel()
+	local draw = WG.FlowUI.Draw
+	draw.Element(panelArea.left, panelArea.bottom, panelArea.right, panelArea.top)
+	for _, row in ipairs(rows) do
+		drawTeamColor(row.team.teamID, row.area.left + padding, row.area)
+		draw.Selector(row.selector.left, row.selector.bottom, row.selector.right, row.selector.top)
+	end
+
+	font:Begin()
+	font:SetTextColor(1, 1, 1, 1)
+	font:SetOutlineColor(0, 0, 0, 0.6)
+	local left = panelArea.left + 2 * padding
+	printLine(BAR.I18N("ui.mcpPanel.title"), left, toggleArea.left, toggleArea)
+	font:Print(
+		collapsed and "+" or "-",
+		(toggleArea.left + toggleArea.right) / 2,
+		FittedText.baseline(font, toggleArea.bottom, toggleArea.top, fontSize),
+		fontSize,
+		"co"
+	)
+	for _, row in ipairs(rows) do
+		local team, selector = row.team, row.selector
+		local name = cleanName(team.name)
+		if team.isOwn then
+			name = BAR.I18N("ui.mcpPanel.ownTeam", { name = name })
+		end
+		printLine(name, left + rowHeight * 0.75, selector.left - padding, row.area)
+		local client = getClient(team.clientID)
+		local player = client and cleanName(client.name) or DIM_TEXT .. BAR.I18N("ui.mcpPanel.nobody")
+		printLine(player, selector.left + 2 * padding, selector.right - rowHeight * ARROW_ROOM, row.area)
+	end
+	for i, note in ipairs(notes) do
+		local bottom = panelArea.bottom + padding + (#notes - i) * rowHeight
+		local line = { left = left, bottom = bottom, right = panelArea.right, top = bottom + rowHeight }
+		printLine(note, left, panelArea.right - padding, line)
+	end
+	font:End()
+end
+
+local function drawMenu()
+	if not menuArea then
+		return
+	end
+	drawRect(menuArea, padding, { 0.12, 0.12, 0.12, 1 }, { 0.2, 0.2, 0.2, 1 })
+	for _, option in ipairs(options) do
+		if option.client and option.client.teamID then
+			drawTeamColor(option.client.teamID, option.area.left + padding, option.area)
+		end
+	end
+	font:Begin()
+	font:SetTextColor(1, 1, 1, 1)
+	font:SetOutlineColor(0, 0, 0, 0.6)
+	for _, option in ipairs(options) do
+		local area = option.area
+		local text = option.client and cleanName(option.client.name) or DIM_TEXT .. BAR.I18N("ui.mcpPanel.nobody")
+		printLine(text, area.left + padding + rowHeight * 0.75, area.right - padding, area)
+	end
+	font:End()
+end
+
+local function deleteLists()
+	gl.DeleteList(displayList)
+	displayList = nil
+	WG.FlowUI.guishaderDeleteDlist(BLUR_NAME)
+	blurList = nil
+end
+
+local function rebuild()
+	if not bridge then
+		return
+	end
+	layOut()
+	gl.DeleteList(displayList)
+	displayList = gl.CreateList(function()
+		drawPanel()
+		drawMenu()
+	end)
+	blurList = WG.FlowUI.guishaderCheckDlist(blurList, BLUR_NAME, function()
+		drawRect(panelArea, WG.FlowUI.elementCorner)
+	end, true)
+end
+
+local function readBridge()
+	local current = WG.mcpBridge ---@type table?
+	if not current then
+		if bridge then
+			bridge, version, openTeamID, grabX, grabY = nil, nil, nil, nil, nil
+			deleteLists()
+		end
+		return
+	end
+	local currentVersion = current.GetVersion()
+	if current ~= bridge or currentVersion ~= version then
+		bridge, version = current, currentVersion
+		teams, clients, status = current.GetTeams(), current.GetClients(), current.GetStatus()
+		rebuild()
+	end
+end
+
+---@param team McpPanelTeam
+---@param client McpPanelClient?
+local function choose(team, client)
+	-- Read first: the bridge may change these very tables when it assigns.
+	local replacedID, vacatedID = team.clientID, client and client.teamID
+	local clientID = client and client.clientID
+	if not bridge or clientID == replacedID then
+		return
+	end
+	bridge.Assign(team.teamID, clientID)
+	-- An AI replaced by one from another team takes over that team, so neither stands idle.
+	if replacedID and vacatedID then
+		bridge.Assign(vacatedID, replacedID)
+	end
+end
+
+---@return McpPanelRect? area what a click at this place acts on
+---@return fun()? action
+local function getTarget(x, y)
+	if menuArea and isOver(menuArea, x, y) then
+		for _, option in ipairs(options) do
+			if isOver(option.area, x, y) then
+				return option.area,
+					function()
+						for _, row in ipairs(rows) do
+							if row.team.teamID == openTeamID then
+								choose(row.team, option.client)
+							end
+						end
+						openTeamID = nil
+					end
+			end
+		end
+		return
+	end
+	if isOver(toggleArea, x, y) then
+		return toggleArea, function()
+			collapsed = not collapsed
+			openTeamID = nil
+		end
+	end
+	for _, row in ipairs(rows) do
+		if isOver(row.selector, x, y) then
+			return row.selector,
+				function()
+					openTeamID = openTeamID ~= row.team.teamID and row.team.teamID or nil
+				end
+		end
+	end
+end
+
+local function isOverPanel(x, y)
+	return bridge ~= nil and (isOver(panelArea, x, y) or (menuArea ~= nil and isOver(menuArea, x, y)))
+end
+
+function widget:ViewResize()
+	viewWidth, viewHeight = Spring.GetViewGeometry()
+	local scale = viewHeight * Spring.GetConfigFloat("ui_scale", 1)
+	font = WG.fonts.getFont()
+	padding = mathMax(1, WG.FlowUI.elementPadding)
+	rowHeight = mathFloor(ROW_HEIGHT * scale)
+	panelWidth = mathFloor(PANEL_WIDTH * scale)
+	fontSize = rowHeight * FONT_SIZE
+	rebuild()
+end
+
+function widget:Initialize()
+	widget:ViewResize()
+	readBridge()
+end
+
+function widget:Shutdown()
+	deleteLists()
+end
+
+function widget:Update()
+	readBridge()
+end
+
+function widget:LanguageChanged()
+	rebuild()
+end
+
+function widget:TeamColorsChanged()
+	rebuild()
+end
+
+function widget:DrawScreen()
+	if not displayList then
+		return
+	end
+	if blurList and WG.guishader then
+		WG.guishader.InsertDlist(blurList, BLUR_NAME)
+	end
+	gl.CallList(displayList)
+
+	local x, y, isPressed = Spring.GetMouseState()
+	if not isOverPanel(x, y) then
+		return
+	end
+	Spring.SetMouseCursor("cursornormal")
+	local area = getTarget(x, y)
+	if area then
+		gl.Blending(GL.SRC_ALPHA, GL.ONE)
+		local opacity = isPressed and 0.2 or 0.12
+		drawRect(area, padding, { 1, 1, 1, opacity * 0.5 }, { 1, 1, 1, opacity })
+		gl.Blending(GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA)
+	end
+end
+
+function widget:IsAbove(x, y)
+	return isOverPanel(x, y)
+end
+
+function widget:MousePress(x, y, button)
+	if Spring.IsGUIHidden() then
+		return false
+	end
+	readBridge()
+	if not isOverPanel(x, y) then
+		if openTeamID then
+			openTeamID = nil
+			rebuild()
+		end
+		return false
+	end
+	if button ~= 1 then
+		return true
+	end
+	local _, act = getTarget(x, y)
+	if act then
+		Spring.PlaySoundFile(CLICK_SOUND, 0.6, "ui")
+		act()
+		rebuild()
+	elseif isOver(headerArea, x, y) then
+		grabX, grabY = panelArea.right - x, panelArea.top - y
+	end
+	return true
+end
+
+function widget:MouseMove(x, y)
+	if grabX and grabY then
+		local height = panelArea.top - panelArea.bottom
+		cornerX = mathMin(viewWidth, mathMax(panelWidth, x + grabX)) / viewWidth
+		cornerY = mathMin(viewHeight, mathMax(height, y + grabY)) / viewHeight
+		rebuild()
+	end
+end
+
+function widget:MouseRelease(_, _, button)
+	if button == 1 then
+		grabX, grabY = nil, nil
+	end
+end
+
+function widget:GetConfigData()
+	return { cornerX = cornerX, cornerY = cornerY, collapsed = collapsed }
+end
+
+function widget:SetConfigData(data)
+	if type(data.cornerX) == "number" and type(data.cornerY) == "number" then
+		cornerX, cornerY = data.cornerX, data.cornerY
+	end
+	collapsed = data.collapsed == true
+end
