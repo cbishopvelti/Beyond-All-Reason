@@ -61,6 +61,26 @@ class GetMap(Params):
     """
 
 
+class GetOverview(Params):
+    """A small picture of the whole map, to plan attacks and expansion with.
+
+    `terrain` and `enemies` are rows from north to south, one character per cell from west to east. A cell is `cell` elmos
+    wide. In `terrain`, `.` is open ground, `^` too steep for tanks and `~` deep water. In `enemies`, a digit is how many
+    known enemy buildings can hit ground units or ships there, and `b` is unarmed buildings. Mobile enemies are not in it.
+    """
+
+
+class GetPath(Params):
+    """How far a place is for a unit of yours, whether it can get there, and which known enemy guns cover the way.
+
+    `seconds` is the time at full speed. When `reachable` is false, the last of the `waypoints` is as near as it gets.
+    """
+
+    unit_id: int
+    x: X
+    z: Z
+
+
 class ListTeams(Params):
     """The teams in the game, and which are allies and enemies."""
 
@@ -267,6 +287,8 @@ QUERIES: dict[str, type[Params]] = {
     "get_summary": GetSummary,
     "get_guide": GetGuide,
     "get_map": GetMap,
+    "get_overview": GetOverview,
+    "get_path": GetPath,
     "list_teams": ListTeams,
     "list_units": ListUnits,
     "get_unit": GetUnit,

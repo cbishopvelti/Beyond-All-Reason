@@ -6,6 +6,7 @@ local areas = require("modules/mcp_bridge/areas")
 local buildSites = require("modules/mcp_bridge/build_sites")
 local enemyMemory = require("modules/mcp_bridge/enemy_memory")
 local guide = require("modules/mcp_bridge/guide")
+local overview = require("modules/mcp_bridge/overview")
 local teams = require("modules/mcp_bridge/teams")
 local unitBlocking = require("common/unitBlocking")
 local unitIdleStates = require("modules/unit_idle_states")
@@ -753,6 +754,22 @@ function queries.get_map(teamID)
 		metal_spots = describeSpots(teamID, spots.metal, true),
 		geo_spots = describeSpots(teamID, spots.geo, false),
 	}
+end
+
+function queries.get_overview(teamID)
+	return overview.GetOverview(teamID)
+end
+
+function queries.get_path(teamID, params)
+	local unitID, err = readVisibleUnit(params)
+	if not unitID then
+		return nil, err
+	elseif spGetUnitTeam(unitID) ~= teamID then
+		return nil, ("Unit %d is not yours"):format(unitID)
+	elseif type(params.x) ~= "number" or type(params.z) ~= "number" then
+		return nil, "`x` and `z` must be numbers in elmos"
+	end
+	return overview.GetPath(teamID, unitID, params.x, params.z)
 end
 
 function queries.list_teams(ownTeamID)
