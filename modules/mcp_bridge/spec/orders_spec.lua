@@ -37,10 +37,24 @@ describe("MCP bridge orders", function()
 	local given ---@type table[]
 	local units ---@type table<integer, { team: integer, def: integer }>
 	local blocked, frame, isBuilding ---@type boolean, integer, boolean
+	local groups ---@type table
+	local directlyOrdered ---@type integer[]
 	local queue ---@type table[] what the simulation holds for every unit
 
 	before_each(function()
 		given, blocked, frame, queue, isBuilding = {}, false, 100, {}, false
+		directlyOrdered = {}
+		groups = {
+			getOrderable = function(_, name)
+				if name == "army" then
+					return { 13 }, 2
+				end
+				return nil, "There is no such group"
+			end,
+			onDirectOrder = function(_, unitIDs)
+				table.append(directlyOrdered, unitIDs)
+			end,
+		}
 		units = {
 			[11] = { team = MY_TEAM, def = BUILDER },
 			[12] = { team = MY_TEAM, def = FACTORY },
@@ -111,7 +125,7 @@ describe("MCP bridge orders", function()
 	end)
 
 	local function give(order)
-		local result = orders.give_orders(MY_TEAM, { orders = { order } })
+		local result = orders.give_orders(MY_TEAM, { orders = { order } }, groups)
 		return assert(result).results[1]
 	end
 
@@ -267,13 +281,29 @@ describe("MCP bridge orders", function()
 		assert.same({}, given)
 	end)
 
+	it("orders a group, and says how many of it retreat", function()
+		local result = give({ group = "army", command = "move", x = 100, z = 200 })
+		assert.same({ ok = true, units = 1, retreating = 2 }, result)
+		assert.same({ 13 }, given[1][1])
+		assert.is_false(give({ group = "navy", command = "stop" }).ok)
+		assert.is_false(give({ group = "army", unit_ids = { 13 }, command = "stop" }).ok)
+	end)
+
+	it("lets an order override what a group does, but not a state or a failed order", function()
+		give({ unit_ids = { 13 }, command = "repeat", enabled = true })
+		give({ unit_ids = { 13 }, command = "move" })
+		assert.same({}, directlyOrdered)
+		give({ unit_ids = { 13 }, command = "stop" })
+		assert.same({ 13 }, directlyOrdered)
+	end)
+
 	it("carries on with the other orders after a bad one", function()
 		local result = orders.give_orders(MY_TEAM, {
 			orders = {
 				{ unit_ids = { 21 }, command = "stop" },
 				{ unit_ids = { 13 }, command = "stop" },
 			},
-		})
+		}, groups)
 		assert.is_false(assert(result).results[1].ok)
 		assert.is_true(assert(result).results[2].ok)
 		assert.equal(1, #given)
@@ -281,7 +311,8 @@ describe("MCP bridge orders", function()
 
 	it("gives nothing before the game starts", function()
 		frame = 0
-		local result, err = orders.give_orders(MY_TEAM, { orders = { { unit_ids = { 13 }, command = "stop" } } })
+		local result, err =
+			orders.give_orders(MY_TEAM, { orders = { { unit_ids = { 13 }, command = "stop" } } }, groups)
 		assert.is_nil(result)
 		assert.is_string(err)
 		assert.same({}, given)

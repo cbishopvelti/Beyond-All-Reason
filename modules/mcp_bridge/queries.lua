@@ -6,6 +6,7 @@ local areas = require("modules/mcp_bridge/areas")
 local buildSites = require("modules/mcp_bridge/build_sites")
 local enemyMemory = require("modules/mcp_bridge/enemy_memory")
 local guide = require("modules/mcp_bridge/guide")
+local orderNames = require("modules/mcp_bridge/order_names")
 local overview = require("modules/mcp_bridge/overview")
 local teams = require("modules/mcp_bridge/teams")
 local unitBlocking = require("common/unitBlocking")
@@ -31,31 +32,6 @@ local KINDS = { builder = true, factory = true, combat = true, building = true, 
 local UNKNOWN_UNIT = "unknown"
 
 local SPOTS_UNKNOWN = "Metal and geothermal spots are not known yet. Try again in a moment"
-
-local ORDER_NAMES = {
-	[CMD.MOVE] = "move",
-	[CMD.FIGHT] = "fight",
-	[CMD.PATROL] = "patrol",
-	[CMD.ATTACK] = "attack",
-	[CMD.AREA_ATTACK] = "attack",
-	[CMD.GUARD] = "guard",
-	[CMD.LOAD_UNITS] = "load",
-	[CMD.LOAD_ONTO] = "load",
-	[CMD.CAPTURE] = "capture",
-	[CMD.REPAIR] = "repair",
-	[CMD.RECLAIM] = "reclaim",
-	[CMD.RESURRECT] = "resurrect",
-	[CMD.UNLOAD_UNITS] = "unload",
-	[CMD.UNLOAD_UNIT] = "unload",
-	[CMD.MANUALFIRE] = "dgun",
-	[CMD.STOP] = "stop",
-	[CMD.WAIT] = "wait",
-	[CMD.SELFD] = "self_destruct",
-	[GameCMD.RAW_MOVE] = "move",
-	[GameCMD.AREA_ATTACK_GROUND] = "attack",
-	[GameCMD.TRANSPORT_AREA_LOAD] = "load",
-	[GameCMD.TRANSPORT_LOAD_UNIT] = "load",
-}
 
 -- Orders whose single param is a unit, or a feature numbered after the units.
 local TARGET_ORDERS = {
@@ -83,7 +59,6 @@ local MOVE_STATES = { [0] = "hold_position", [1] = "maneuver", [2] = "roam" }
 local AIRCRAFT_CATEGORIES = { "vtol", "notsub", "notship", "nothover", "all", "mobile" }
 
 local spGetFactoryCommands = Spring.GetFactoryCommands
-local spGetUnitCurrentCommand = Spring.GetUnitCurrentCommand
 local spGetUnitDefID = Spring.GetUnitDefID
 local spGetUnitHealth = Spring.GetUnitHealth
 local spGetUnitIsBeingBuilt = Spring.GetUnitIsBeingBuilt
@@ -249,35 +224,13 @@ end
 --------------------------------------------------------------------------------
 -- Orders ----------------------------------------------------------------------
 
----@param commandID integer
----@param isFactoryQueue boolean
----@return string
-local function getOrderName(commandID, isFactoryQueue)
-	if commandID < 0 then
-		return isFactoryQueue and "produce" or "build"
-	end
-	return ORDER_NAMES[commandID] or tostring(CMD[commandID] or GameCMD[commandID] or commandID):lower()
-end
-
----@param unitID UnitID
----@param isFactory boolean
----@return string? order
-local function getCurrentOrder(unitID, isFactory)
-	if isFactory then
-		local queue = spGetFactoryCommands(unitID, 1)
-		return queue and queue[1] and getOrderName(queue[1].id, true)
-	end
-	local commandID = spGetUnitCurrentCommand(unitID)
-	return commandID and getOrderName(commandID, false)
-end
-
 ---@param command Command
 ---@param isFactoryQueue boolean
 ---@return table
 local function describeOrder(command, isFactoryQueue)
 	local params = command.params
 	local count = #params
-	local order = { command = getOrderName(command.id, isFactoryQueue) } ---@type table<string, any>
+	local order = { command = orderNames.Get(command.id, isFactoryQueue) } ---@type table<string, any>
 	if command.id < 0 then
 		order.name = UnitDefs[-command.id].name
 		if isFactoryQueue then
@@ -353,7 +306,7 @@ local function describeUnit(ownTeamID, unitID)
 		row.build_progress = round(buildProgress)
 	end
 	if isOwn then
-		row.order = getCurrentOrder(unitID, getKind(unitDefID) == "factory")
+		row.order = orderNames.GetCurrent(unitID, getKind(unitDefID) == "factory")
 	end
 	return row
 end

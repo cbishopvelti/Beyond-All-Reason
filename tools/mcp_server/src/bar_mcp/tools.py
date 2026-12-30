@@ -27,7 +27,11 @@ EventName = Literal[
     "enemy_destroyed",
     "resource_low",
     "resource_full",
+    "standing_order_fired",
+    "standing_order_ended",
+    "group_empty",
 ]
+StandingOrder = Literal["retreat", "attack_when_gathered", "defend", "rebuild", "claim_metal"]
 
 X = Annotated[float, Field(description="Elmos from the west edge")]
 Z = Annotated[float, Field(description="Elmos from the north edge")]
@@ -158,7 +162,10 @@ class ListFeatures(Params):
 
 
 class Order(Params):
-    unit_ids: Annotated[list[int], Field(min_length=1, description="Your own units that carry out the order")]
+    unit_ids: Annotated[
+        list[int] | None, Field(min_length=1, description="Your own units that carry out the order")
+    ] = None
+    group: Annotated[str | None, Field(description="In place of unit_ids: a group of set_group")] = None
     command: Literal[
         "move",
         "fight",
@@ -229,10 +236,110 @@ class GiveOrders(Params):
 
     To chain orders for a unit, such as several buildings, set `queue: true` on all but the first. Queueing an order the
     unit already has cancels it. Units that have died are left out, and the result lists them in `skipped`; the others
-    carry out the order.
+    carry out the order. `retreating` counts the units of a `group` that are left out because they retreat.
     """
 
     orders: Annotated[list[Order], Field(min_length=1, max_length=100)]
+
+
+class Retreat(Params):
+    """Every member that is hurt goes to a safe place, waits there for repairs, and then rejoins the group."""
+
+    x: X
+    z: Z
+    below: Annotated[float | None, Field(gt=0, lt=1, description="Health at which it leaves. Default 0.3")] = None
+    until: Annotated[float | None, Field(gt=0, le=1, description="Health at which it rejoins. Default 0.9")] = None
+
+
+class AttackWhenGathered(Params):
+    """The members gather at `x`, `z`. Once `count` are there, they fight their way to `target_x`, `target_z`."""
+
+    count: Annotated[int, Field(ge=1, le=500, description="Units to gather before the attack")]
+    x: X
+    z: Z
+    target_x: X
+    target_z: Z
+    repeat: Annotated[
+        bool | None,
+        Field(
+            description="true: units that join later gather for another attack, and so on. "
+            "false, the default: all members attack once, and the standing order ends"
+        ),
+    ] = None
+
+
+class Defend(Params):
+    """The members wait at `x`, `z`, and fight enemies that come within `radius` of it."""
+
+    x: X
+    z: Z
+    radius: Annotated[float, Field(gt=0, le=5000, description="Elmos")]
+
+
+class ClaimMetal(Params):
+    """Builders in the group put an extractor on every free metal spot within `radius` of `x`, `z`, nearest first."""
+
+    name: Annotated[str, Field(description="Extractor to build, such as armmex")]
+    x: X
+    z: Z
+    radius: Radius
+
+
+class Rebuild(Params):
+    """Builders in the group replace these buildings whenever one is destroyed."""
+
+    unit_ids: Annotated[
+        list[int],
+        Field(min_length=1, max_length=200, description="Buildings of yours, added to those the group rebuilds already"),
+    ]
+
+
+class SetGroup(Params):
+    """Make or change a named group of your units, and give it standing orders that it follows by itself.
+
+    Use this for whatever should happen faster than you can react. Everything you leave out stays as it is. A call can
+    do it all: `{"group": "army", "add": [5, 6], "join_from": [9], "retreat": {"x": 500, "z": 600},
+    "attack_when_gathered": {"count": 10, "x": 900, "z": 800, "target_x": 4000, "target_z": 4000, "repeat": true}}`.
+
+    - A unit is in one group at most. `give_orders` takes `group` instead of `unit_ids`.
+    - A group has one standing order of each kind. Giving it again replaces it, except that `rebuild` adds buildings.
+    - retreat: choose a place with construction turrets or builders, because units repair themselves slowly.
+    - attack_when_gathered: with `join_from` and `repeat`, a factory sends one wave after another.
+    - defend: for a combat group near what it guards. Not together with attack_when_gathered.
+    - rebuild, claim_metal: only idle builders of the group do this, so give it builders with nothing else to do. They
+      hold off while armed enemies are near. A building that you or the player removes on purpose is not rebuilt.
+
+    Direct orders, yours or the player's, go before standing orders. An order to a `group` leaves out the members that are
+    retreating; naming one in `unit_ids` ends its retreat. A unit ordered elsewhere no longer gathers or defends: `add` it
+    again to have it do so.
+    """
+
+    group: Annotated[str, Field(min_length=1, max_length=40, description="A name you choose, such as army")]
+    add: Annotated[list[int] | None, Field(description="Units to add. They leave the group they were in")] = None
+    remove: list[int] | None = None
+    join_from: Annotated[
+        list[int] | None,
+        Field(description="Factories whose new units join by themselves. Replaces the list; [] ends it"),
+    ] = None
+    join_kind: Annotated[
+        Literal["combat", "builder"] | None, Field(description="Which of their units join. Starts as combat")
+    ] = None
+    retreat: Retreat | None = None
+    attack_when_gathered: AttackWhenGathered | None = None
+    defend: Defend | None = None
+    rebuild: Rebuild | None = None
+    claim_metal: ClaimMetal | None = None
+    cancel: Annotated[list[StandingOrder] | None, Field(description="Standing orders to end")] = None
+    disband: Annotated[bool | None, Field(description="true removes the group and its standing orders")] = None
+
+
+class ListGroups(Params):
+    """Your groups, each with its place, the types and current orders of its units, and how far each standing order is.
+
+    `health` is the mean, from 0 to 1, left out when full.
+    """
+
+    group: Annotated[str | None, Field(description="Only this one, with the IDs of its units")] = None
 
 
 class SetUpdates(Params):
@@ -248,7 +355,8 @@ class SetUpdates(Params):
         list[EventName] | None,
         Field(
             description="Events that send an update at once; the others wait for the next one. Replaces the list, "
-            "which starts as game_start, game_over, under_attack, unit_idle, unit_destroyed, factory_blocked"
+            "which starts as game_start, game_over, under_attack, unit_idle, unit_destroyed, factory_blocked, "
+            "standing_order_ended, group_empty"
         ),
     ] = None
 
@@ -296,9 +404,11 @@ QUERIES: dict[str, type[Params]] = {
     "list_build_options": ListBuildOptions,
     "find_build_position": FindBuildPosition,
     "list_features": ListFeatures,
+    "list_groups": ListGroups,
 }
 ORDERS: dict[str, type[Params]] = {
     "give_orders": GiveOrders,
+    "set_group": SetGroup,
     "set_updates": SetUpdates,
     "set_game_speed": SetGameSpeed,
 }

@@ -33,6 +33,9 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 | `overview.lua` | `get_overview` and `get_path` |
 | `guide.lua` | The strategy guide of `get_guide` |
 | `orders.lua` | Methods that act |
+| `groups.lua` | A client's groups of units, with `set_group` and `list_groups` |
+| `standing_orders.lua`, `standing_orders/` | The kinds of standing orders, a file for each |
+| `order_names.lua` | What a unit is doing, in the names of `give_orders` |
 | `order_message.lua` | An order on its way from unsynced to synced code |
 | `game_speed.lua` | `set_game_speed`, which the widget runs itself |
 | `unit_kinds.lua` | Sorts unit types into kinds, and tells which need orders |
@@ -156,6 +159,9 @@ the same area merge until they are sent, and `count` says how many there were.
 | `enemy_destroyed` | `unit_id`, `name`, `x`, `z`, `count`: only when the team could see it |
 | `resource_low` | `resource`: `metal` or `energy` has run out |
 | `resource_full` | `resource`: storage is full and income is wasted |
+| `standing_order_fired` | `group`, `order` (its kind), `count`, `names`, `x`, `z`: units that a standing order set in motion, such as those that retreat or buildings to be replaced |
+| `standing_order_ended` | `group`, `order`, `reason` |
+| `group_empty` | `group`: its last unit is gone, and no factory feeds it. Its standing orders stay |
 
 `attackers` lists up to 10 enemies that did it, each with `unit_id`, `name`, `x` and `z`, and is left out when there are
 none. It names only those that the team sees at that moment, or remembers as buildings; `unknown_attacker` is `true` when
@@ -164,7 +170,7 @@ there were others.
 The server shortens updates for the LLM: see its [README](../../tools/mcp_server/README.md#updates).
 
 Defaults: `interval_seconds` 30, `min_gap_seconds` 10, `wake_on` `game_start`, `game_over`, `under_attack`,
-`unit_idle`, `unit_destroyed`, `factory_blocked`. An `under_attack` that hit only unarmed buildings and economy wakes from
+`unit_idle`, `unit_destroyed`, `factory_blocked`, `standing_order_ended`, `group_empty`. An `under_attack` that hit only unarmed buildings and economy wakes from
 its third hit on.
 
 ## Methods
@@ -193,6 +199,7 @@ turrets find their own work, so they are never reported idle.
 | `get_unit_type` | `name` | `name`, `title`, `description`, `metal_cost`, `energy_cost`, `build_time`, `health`, `speed`, `sight`, `radar`, `build_power`, `build_range`, `metal_make`, `energy_make`, `max_range`, `dps` (without D-guns and paralyzers), `targets_air` (boolean), `kind`, `tech_level`, `footprint` (`x`, `z`), `build_options` |
 | `list_build_options` | `unit_id` | `options`: `name`, `title`, `kind`, `metal_cost`, `energy_cost`, `tech_level` |
 | `find_build_position` | `name`, `x`, `z`, `radius` (default 600, max 2000), `facing` (0 to 3, default 0) | `x`, `z`, `facing` of the nearest legal position that overlaps no building your builders have queued. Extractors go to the nearest free spot |
+| `list_groups` | `group` | `groups`, as [below](#groups-and-standing-orders); only the named one, with unit IDs, when `group` is given |
 | `list_features` | `x`, `z`, `radius`, `detail` (`areas`, `features`; default `areas`), `limit` (of areas or features; default 50, max 500) | `areas`: `x`, `z` and `radius` of a circle around the features, `count`, `metal`, `energy`, `wrecks` (`{name: count}` of the units that can be resurrected). Or `features`: `feature_id`, `name`, `x`, `z`, `metal`, `energy`, `resurrectable` (unit name). `total` (features), `truncated` |
 
 #### The strategy guide
@@ -214,11 +221,13 @@ estimates without a source.
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `give_orders` | `orders`, a list of up to 100 | `results`, one per order in the same sequence: `ok`, `units` (count), `error`, and `skipped`, the IDs that are dead or not the team's |
+| `give_orders` | `orders`, a list of up to 100 | `results`, one per order in the same sequence: `ok`, `units` (count), `error`, `skipped`, the IDs that are dead or not the team's, and `retreating`, how many of a `group` were left out |
+| `set_group` | `group`, `add`, `remove`, `join_from`, `join_kind`, `retreat`, `attack_when_gathered`, `defend`, `rebuild`, `claim_metal`, `cancel`, `disband` | The group, as [below](#groups-and-standing-orders), and `skipped` for the IDs in `add` that are dead or not the team's |
 | `set_updates` | `interval_seconds` (5 to 600), `min_gap_seconds` (1 to 120), `wake_on` (event names); each optional | The settings now in force |
 | `set_game_speed` | `speed` (0.1 to 20), `paused` (boolean); each optional | `requested`, the params as applied. Refused while more than one client has a team, or the client plays another team than the local player's while that player is in the game |
 
-An order is `{"unit_ids": [..], "command": "..", "queue": false}` plus the fields its command needs. `queue: true`
+An order is `{"unit_ids": [..], "command": "..", "queue": false}` plus the fields its command needs. `group`, a name,
+can stand in place of `unit_ids`. `queue: true`
 appends to the queue; otherwise the order replaces it. As in the game, queueing an order the unit already has cancels
 that order. A building that would overlap one queued for the same unit is refused, because it would cancel it. Units that are dead or not the team's are skipped, and the
 order fails only when no other is left.
@@ -284,6 +293,49 @@ only). An enemy known only from radar has `radar: true` and no `name`. A remembe
 
 A remembered building stays listed until the team sees its place without it, so it may have been destroyed. The memory
 begins when a client first gets the team.
+
+### Groups and standing orders
+
+An LLM takes many seconds for each step, so it leaves to the game what must happen at once. It names a group of its
+units and gives the group standing orders, which the gadget carries out about once a second. They act for the client's
+team only, know only what that team can see, and give orders as `give_orders` does. Each file in `standing_orders/`
+has one kind:
+
+| Standing order | Fields | What the group does |
+| --- | --- | --- |
+| `retreat` | `x`, `z`, `below` (default 0.3), `until` (default 0.9) | A member whose health falls under `below` moves to the place, and rejoins the others at `until` |
+| `attack_when_gathered` | `count`, `x`, `z`, `target_x`, `target_z`, `repeat` (default false) | The members gather. Once `count` are there, all of these fight their way to the target. Ends then, unless it repeats |
+| `defend` | `x`, `z`, `radius` (max 5000) | The members wait at the place, and fight visible enemies within the radius |
+| `rebuild` | `unit_ids` (buildings) | Idle builders replace these buildings when they are destroyed. Given again, it adds buildings |
+| `claim_metal` | `name` (an extractor), `x`, `z`, `radius` | Idle builders put extractors on the free metal spots within the radius |
+
+A group has one standing order of each kind, and not both `defend` and `attack_when_gathered`. `cancel` takes a list
+of kinds. A unit is in one group at most, and adding it to another moves it. `join_from` lists factories whose new units
+of `join_kind` (`combat`, the default, or `builder`) join by themselves. A call with an error changes nothing.
+
+Who goes first:
+
+- A direct order, from the client or from a person who shares the team, wins over standing orders. The unit no longer
+  gathers or defends until `add` names it again, and one that was retreating does not retreat again before it has
+  recovered. Setting a fire state or another state changes nothing here.
+- An order to a `group` leaves out the members that are retreating.
+- Builders stay away while armed enemies, or enemy defences seen earlier, reach the site.
+- A building that the team removes on purpose is no longer rebuilt, and an upgrade takes the place of the old one.
+
+Idle builders with `rebuild` or `claim_metal` are not reported idle, except when no metal spot is left to claim.
+
+Each group in the results has:
+
+| Field | Meaning |
+| --- | --- |
+| `group` | Its name |
+| `units` | `{name: count}`, or lists of unit IDs when `list_groups` names the group |
+| `x`, `z`, `health` | The centre and the mean health of its units. `health` is 0 to 1, left out when it rounds to 1 |
+| `orders` | `{order: count}`, `none` included |
+| `join_from`, `join_kind` | Present when factories feed the group |
+| `standing_orders` | By kind, the fields it was given and how far it is: `retreating` (unit IDs), `gathered` and `on_the_way`, `defenders` and `fighting`, `buildings` (count) and `missing`, `under_way` and `open_spots` |
+
+Groups belong to the client's seat. They last until the client leaves the team, and survive a reload of LuaUI.
 
 ## Text from the game
 
