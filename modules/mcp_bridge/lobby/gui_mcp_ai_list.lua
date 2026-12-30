@@ -25,7 +25,7 @@ local DEFAULT_PORT = 51235
 local MCP_AI = "MCPAI"
 local ROW_PREFIX = "mcp:"
 local ANY_CLIENT = "any"
-local CONNECT_ROW = "mcp-connect"
+local SETTINGS_IMAGE = "LuaMenu/images/settings.png" -- the cog that the lobby has beside its own AIs
 local FIRST_POSITION = 0.5 -- in the lobby's order of AIs, where the first has 1
 local SETUP_HELP = [[
 Connect an AI over MCP
@@ -180,11 +180,11 @@ local function offersMcp(window)
 	return false
 end
 
-local function newButton(tooltip, onClick)
+local function newButton(x, width, tooltip, onClick)
 	return WG.Chili.Button:New({
-		x = 0,
+		x = x,
 		y = 0,
-		width = "100%",
+		width = width,
 		height = "100%",
 		caption = "",
 		classname = "button_small",
@@ -194,12 +194,33 @@ local function newButton(tooltip, onClick)
 	})
 end
 
+---The button that opens the setup, as the lobby's own for the options of an AI.
+---@param window table
+local function newSetupButton(window)
+	local tooltip = "Connect an AI over MCP: how to, with settings to copy for Claude Desktop and Claude Code."
+	local button = newButton("80%", "20%", tooltip, function()
+		local gameName = window.lobby:GetBattle(window.lobby:GetMyBattleID()).gameName
+		window:HideWindow()
+		showSetup(gameName)
+	end)
+	WG.Chili.Image:New({
+		x = "10%",
+		y = "10%",
+		width = "80%",
+		height = "80%",
+		file = SETTINGS_IMAGE,
+		parent = button,
+	})
+	return button
+end
+
 local function addRow(window, clientKey, tooltip)
-	local button = newButton(tooltip, function(self)
+	local isAny = clientKey == ANY_CLIENT
+	local button = newButton(0, isAny and "80%" or "100%", tooltip, function(self)
 		addAi(window, clientKey, self.mcpName)
 	end)
 	buttonsByWindow[window][clientKey] = button
-	window:AddRow({ button }, ROW_PREFIX .. clientKey)
+	window:AddRow(isAny and { newSetupButton(window), button } or { button }, ROW_PREFIX .. clientKey)
 	return button
 end
 
@@ -215,16 +236,6 @@ local function refresh(window)
 			end
 			return original(self, rowID)
 		end
-		local connectButton = newButton(
-			"How to connect Claude Desktop or Claude Code, with settings to copy.",
-			function()
-				local gameName = window.lobby:GetBattle(window.lobby:GetMyBattleID()).gameName
-				window:HideWindow()
-				showSetup(gameName)
-			end
-		)
-		connectButton:SetCaption("Connect an AI over MCP...")
-		window:AddRow({ connectButton }, CONNECT_ROW)
 	end
 
 	local buttons = buttonsByWindow[window]
@@ -237,7 +248,6 @@ local function refresh(window)
 		button:SetCaption(name .. (isInBattle(window, clientKey) and " (already has a team)" or " (MCP)"))
 	end
 	order[ROW_PREFIX .. ANY_CLIENT] = FIRST_POSITION + 0.1
-	order[CONNECT_ROW] = FIRST_POSITION + 0.2
 	local anyButton = buttons[ANY_CLIENT]
 		or addRow(
 			window,

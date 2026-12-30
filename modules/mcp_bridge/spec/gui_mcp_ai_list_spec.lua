@@ -32,7 +32,7 @@ describe("MCP AI List, the lobby add-on", function()
 				end,
 			},
 			AddRow = function(_, buttons, rowID)
-				rows[rowID] = buttons[1]
+				rows[rowID] = buttons[#buttons]
 			end,
 			AddAi = function(self, name, shortName, _, options)
 				table.insert(self.lobby.battleAis, name)
@@ -53,6 +53,7 @@ describe("MCP AI List, the lobby add-on", function()
 					Configuration = { gameConfig = {}, GetFont = function() end },
 				},
 				Chili = {
+					Image = { New = function() end },
 					Button = {
 						New = function(_, button)
 							button.SetCaption = function(self, caption)

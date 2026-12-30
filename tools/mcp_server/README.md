@@ -25,8 +25,8 @@ For a client with a JSON configuration:
 }
 ```
 
-The game shows both with your own path filled in, ready to copy: open "Connect an AI" in its "AI players" panel, or in the
-lobby's Choose AI window with the [lobby add-on](#lobby-add-on).
+The game shows both with your own path filled in, ready to copy: open "Connect an AI" in its "AI players" panel, or with the
+[lobby add-on](#lobby-add-on) the cog beside "AI over MCP" in the lobby's Choose AI window.
 
 ### Claude Desktop
 
