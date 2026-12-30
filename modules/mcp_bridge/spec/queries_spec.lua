@@ -507,6 +507,22 @@ describe("MCP queries", function()
 			assert.are.same({ { unit_id = 1, team_id = ENEMY_TEAM, x = 5, z = 6, radar = true } }, result.units)
 		end)
 
+		it("lists enemy buildings that were seen earlier, and filters them like the others", function()
+			env.GG.mcpEnemyMemory[MY_TEAM] = {
+				[7] = { unitID = 7, defID = LLT, x = 300, y = 0, z = 0, frame = 900 },
+				[8] = { unitID = 8, defID = SOLAR, x = 900, y = 0, z = 0, frame = 960 },
+			}
+			addUnit(7, LLT, ENEMY_TEAM, { hidden = true, x = 300 })
+			addUnit(1, TANK, ENEMY_TEAM, { x = 200 })
+
+			local near = queries.list_units(MY_TEAM, { scope = "enemy", x = 0, z = 0, radius = 500 })
+			assert.are.same({ 1, 7 }, idsOf(near.units))
+			assert.are.same({ unit_id = 7, name = "armllt", x = 300, z = 0, last_seen = 30 }, near.units[2])
+			assert.are.same({ 8 }, idsOf(queries.list_units(MY_TEAM, { scope = "enemy", kind = "economy" }).units))
+			assert.are.same({}, queries.list_units(MY_TEAM, {}).units)
+			assert.are.same({ armllt = 1, armsolar = 1 }, queries.get_summary(MY_TEAM).remembered_enemies)
+		end)
+
 		it("sorts by distance inside an area and reports what the limit cut off", function()
 			addUnit(1, TANK, MY_TEAM, { x = 90 })
 			addUnit(2, TANK, MY_TEAM, { x = 10 })
@@ -582,6 +598,7 @@ describe("MCP queries", function()
 			for i, unitDefID in ipairs({ TANK, TANK, COMMANDER, TANK }) do
 				queue[i] = { id = -unitDefID, params = {} }
 			end
+			queue[5] = { id = 0, params = {} } -- the engine's trace of a unit taken off the queue
 			addUnit(1, LAB, MY_TEAM, { queue = queue })
 
 			assert.are.same({

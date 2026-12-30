@@ -3,6 +3,7 @@
 -- What only LuaUI knows comes from the Mcp* functions that widgets/api_mcp_bridge.lua registers.
 
 local buildSites = require("modules/mcp_bridge/build_sites")
+local enemyMemory = require("modules/mcp_bridge/enemy_memory")
 local teams = require("modules/mcp_bridge/teams")
 local unitBlocking = require("common/unitBlocking")
 local unitIdleStates = require("modules/unit_idle_states")
@@ -301,7 +302,9 @@ local function getOrders(unitID, isFactory)
 	for _, command in ipairs(queue) do
 		local order = describeOrder(command, isFactory)
 		local previous = orders[#orders]
-		if order.count and previous and previous.name == order.name then
+		if isFactory and command.id == CMD.STOP then
+			-- what the engine leaves in the place of a unit that was taken off the queue
+		elseif order.count and previous and previous.name == order.name then
 			previous.count = previous.count + 1
 		else
 			orders[#orders + 1] = order
@@ -337,6 +340,20 @@ local function describeUnit(ownTeamID, unitID)
 		row.order = getCurrentOrder(unitID, getKind(unitDefID) == "factory")
 	end
 	return row
+end
+
+---@param memory McpMemory
+---@return table
+local function describeMemory(memory)
+	local unitDef = UnitDefs[memory.defID]
+	return {
+		unit_id = memory.unitID,
+		name = unitDef.name,
+		max_range = unitDef.maxWeaponRange > 0 and round(unitDef.maxWeaponRange) or nil,
+		x = round(memory.x),
+		z = round(memory.z),
+		last_seen = round(memory.frame / Game.gameSpeed),
+	}
 end
 
 ---@param ownTeamID TeamID
@@ -648,6 +665,12 @@ function queries.get_summary(teamID)
 		visibleEnemies[name] = (visibleEnemies[name] or 0) + 1
 	end
 
+	local rememberedEnemies = {}
+	for _, memory in ipairs(enemyMemory.GetUnseen(teamID)) do
+		local name = UnitDefs[memory.defID].name
+		rememberedEnemies[name] = (rememberedEnemies[name] or 0) + 1
+	end
+
 	local frame = Spring.GetGameFrame()
 	local speed, _, paused = Spring.GetGameSpeed()
 	local _, _, _, windStrength = Spring.GetWind()
@@ -667,6 +690,7 @@ function queries.get_summary(teamID)
 		idle_builders = idleBuilders,
 		idle_factories = idleFactories,
 		visible_enemies = visibleEnemies,
+		remembered_enemies = rememberedEnemies,
 		wind = round(windStrength),
 	}
 end
@@ -750,18 +774,33 @@ function queries.list_units(teamID, params)
 	end
 
 	local matches = {}
-	for _, unitID in ipairs(getUnitsInScope(teamID, scope)) do
-		local unitDefID = spGetUnitDefID(unitID)
+	local function add(id, unitDefID)
 		if
 			(not filterDefID or unitDefID == filterDefID)
 			and (not kind or (unitDefID and getKind(unitDefID) == kind))
 		then
-			matches[#matches + 1] = unitID
+			matches[#matches + 1] = id
 		end
 	end
-	matches = selectInArea(matches, area, spGetUnitPosition)
+	for _, unitID in ipairs(getUnitsInScope(teamID, scope)) do
+		add(unitID, spGetUnitDefID(unitID))
+	end
+	local remembered = {} ---@type table<UnitID, McpMemory>
+	if scope == "enemy" then
+		for _, memory in ipairs(enemyMemory.GetUnseen(teamID)) do
+			remembered[memory.unitID] = memory
+			add(memory.unitID, memory.defID)
+		end
+	end
+	matches = selectInArea(matches, area, function(unitID)
+		local memory = remembered[unitID]
+		if memory then
+			return memory.x, memory.y, memory.z
+		end
+		return spGetUnitPosition(unitID)
+	end)
 	local units, truncated = describeUpTo(matches, limit, function(unitID)
-		return describeUnit(teamID, unitID)
+		return remembered[unitID] and describeMemory(remembered[unitID]) or describeUnit(teamID, unitID)
 	end)
 	return { units = units, total = #matches, truncated = truncated }
 end
