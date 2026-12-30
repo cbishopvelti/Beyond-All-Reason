@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import secrets
 from dataclasses import dataclass
 from typing import Any
 
@@ -26,8 +27,8 @@ REQUEST_TIMEOUT = 30.0
 MAX_WAITING_EVENTS = 1000
 
 NO_GAME = (
-    "No game is connected. The player has to start a game with no other human players in it, with Inactive AI as the AI of "
-    "each team that an LLM should play, and turn on the MCP Bridge widget in the widget list (F11)."
+    "No game is connected. The player has to start a game with no other human players in it, with an AI over MCP or "
+    "Inactive AI on each team that an LLM should play, and turn on the MCP Bridge widget in the widget list (F11)."
 )
 
 
@@ -124,6 +125,8 @@ class Game:
 
     def __init__(self, port: int = DEFAULT_PORT) -> None:
         self.port = port
+        # Lets the player pick this session in the lobby, and the match recognise it.
+        self.client_key = secrets.token_hex(8)
         self.inbox = Inbox()
         self._problem: str | None = NO_GAME
         self._writer: asyncio.StreamWriter | None = None
@@ -138,7 +141,7 @@ class Game:
         if self._problem is not None:
             return self._problem
         if self.inbox.seat is None:
-            return f"You have no team. {self.inbox.no_seat_reason} The player gives out teams in the game's MCP panel."
+            return f"You have no team. {self.inbox.no_seat_reason}"
         return None
 
     async def play(self, name: str) -> None:
@@ -178,7 +181,7 @@ class Game:
         """Stay connected as long as the game does. Returns whether it let us in."""
         reader, writer = await asyncio.open_connection(HOST, self.port, limit=MAX_LINE)
         try:
-            hello = {"type": "hello", "protocol": PROTOCOL, "name": name}
+            hello = {"type": "hello", "protocol": PROTOCOL, "name": name, "client_key": self.client_key}
             if self._previous is not None:
                 hello["previous"] = self._previous
             writer.write(encode(hello))

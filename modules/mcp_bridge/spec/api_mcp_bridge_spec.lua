@@ -13,6 +13,7 @@ describe("MCP Bridge widget", function()
 	local removed ---@type boolean
 	local players ---@type table<integer, { spectator: boolean }>
 	local luaAIs ---@type table<integer, string>
+	local chosenKeys ---@type table<integer, string> from the lobby add-on
 	local engineAIs ---@type table<integer, string>
 	local dead ---@type table<integer, boolean>
 	local commands ---@type string[]
@@ -84,7 +85,7 @@ describe("MCP Bridge widget", function()
 					return luaAIs[teamID] or ""
 				end,
 				GetAIInfo = function(teamID)
-					return 0, "Name", 0, engineAIs[teamID]
+					return 0, "Name", 0, engineAIs[teamID], "", { mcp_client = chosenKeys[teamID] }
 				end,
 				GetTeamInfo = function(teamID)
 					return teamID, 0, dead[teamID] or false, luaAIs[teamID] ~= nil, "Cortex", teamID
@@ -110,8 +111,14 @@ describe("MCP Bridge widget", function()
 
 	---@return table seat the seat message that the client got
 	---@return table welcome
-	local function connect(clientID, previous, name)
-		local hello = { type = "hello", protocol = 2, name = name or "claude-code", previous = previous }
+	local function connect(clientID, previous, name, clientKey)
+		local hello = {
+			type = "hello",
+			protocol = 2,
+			name = name or "claude-code",
+			previous = previous,
+			client_key = clientKey,
+		}
 		listener.onLine(clientID, Json.encode(hello))
 		local welcome, seat = sent[clientID][1], sent[clientID][2]
 		sent[clientID] = {}
@@ -126,7 +133,7 @@ describe("MCP Bridge widget", function()
 	before_each(function()
 		players = { [0] = { spectator = false } }
 		luaAIs = { [RED] = "MCPAI", [BLUE] = "MCPAI", [OTHER_AI] = "SimpleAI" }
-		dead, engineAIs, savedConfig = {}, {}, nil
+		dead, engineAIs, chosenKeys, savedConfig = {}, {}, {}, nil
 	end)
 
 	it("runs with spectators, and stops once another player joins", function()
@@ -174,6 +181,14 @@ describe("MCP Bridge widget", function()
 			local teams = bridge.GetTeams()
 			assert.same({ RED, BLUE }, { teams[1].teamID, teams[2].teamID })
 			assert.is_nil(teams[3])
+		end)
+
+		it("keeps a team for the client that was chosen for it in the lobby", function()
+			chosenKeys = { [RED] = "abc" }
+			start()
+			assert.are.equal(BLUE, connect(1).team_id)
+			assert.is_nil(connect(2, nil, "other", "def").team_id)
+			assert.are.equal(RED, connect(3, nil, "chosen", "abc").team_id)
 		end)
 
 		it("offers no dead team", function()

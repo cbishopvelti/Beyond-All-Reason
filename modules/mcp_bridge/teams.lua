@@ -18,6 +18,14 @@ function Teams.IsMcpTeam(teamID)
 	return shortName == INACTIVE_AI or shortName == UNKNOWN_TO_SYNCED
 end
 
+---The client that the player chose for the team with the lobby add-on. For unsynced code.
+---@param teamID TeamID
+---@return string?
+function Teams.GetChosenClientKey(teamID)
+	local options = select(6, Spring.GetAIInfo(teamID))
+	return type(options) == "table" and options.mcp_client or nil
+end
+
 ---Whether every other player only watches. The bridge would be a cheat in a match between people.
 ---@param playerID PlayerID
 ---@return boolean

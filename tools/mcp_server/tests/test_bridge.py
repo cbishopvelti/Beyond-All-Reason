@@ -252,6 +252,8 @@ def test_two_llms_play_their_own_teams():
         async with server_for(game.port) as red, server_for(game.port, name="blue") as blue:
             players = [await game.join(team_id=1), await game.join(team_id=2)]
             players.sort(key=lambda player: player.hello["name"], reverse=True)
+            keys = [player.hello.pop("client_key") for player in players]
+            assert keys[0] != keys[1]
             assert [player.hello for player in players] == [
                 {"type": "hello", "protocol": 2, "name": "claude-code"},
                 {"type": "hello", "protocol": 2, "name": "blue"},
@@ -337,10 +339,12 @@ def test_a_client_that_never_had_a_team_waits_for_one():
 def test_reconnecting_to_the_same_match_keeps_the_seat():
     async def scenario():
         async with match() as (game, player, client):
+            client_key = player.hello["client_key"]
             await player.send(update("unit_idle", reason="event"))
             await player.leave()
             player = await game.join(team_id=1)
             assert player.hello["previous"] == {"game_id": "match 1", "team_id": 1}
+            assert player.hello["client_key"] == client_key
             await asyncio.sleep(0.05)
             waiting = await call(client, "wait_for_update")
             assert waiting["events"] == [{"event": "unit_idle"}]
