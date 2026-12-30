@@ -187,31 +187,6 @@ turrets find their own work, so they are never reported idle.
 | `find_build_position` | `name`, `x`, `z`, `radius` (default 600, max 2000), `facing` (0 to 3, default 0) | `x`, `z`, `facing` of the nearest legal position that overlaps no building your builders have queued. Extractors go to the nearest free spot |
 | `list_features` | `x`, `z`, `radius`, `detail` (`areas`, `features`; default `areas`), `limit` (of areas or features; default 50, max 500) | `areas`: `x`, `z` and `radius` of a circle around the features, `count`, `metal`, `energy`, `wrecks` (`{name: count}` of the units that can be resurrected). Or `features`: `feature_id`, `name`, `x`, `z`, `metal`, `energy`, `resurrectable` (unit name). `total` (features), `truncated` |
 
-### Lists of units
-
-By default `list_units` gathers units within about 1000 elmos into areas, the largest first, or the nearest first when
-`x`, `z` and `radius` are given:
-
-| Field of an area | Meaning |
-| --- | --- |
-| `x`, `z` | The centre of its units |
-| `units` | `{name: count}`, with radar contacts under `unknown`. Own factories and mobile units have a list of unit IDs instead of the count, and with `detail` `ids` every unit does |
-| `orders` | `{order: count}` for own finished factories and mobile units, `none` included |
-| `unfinished` | `{name: count}` of the units under construction, which `units` includes |
-| `health` | The mean, 0 to 1, left out when it rounds to 1 |
-| `remembered` | Like `units`, for the enemy buildings that the team saw earlier and cannot see now |
-
-`remembered_armed`, next to `areas`, is `{name: {max_range, places}}` for the armed ones of those buildings. Each place
-is `[x, z, last_seen]`, the last in game seconds.
-
-With `detail` `units`, each unit is a row in `units`: `unit_id`, `name`, `team_id` (left out for own units), `x`, `z`,
-`health` (0 to 1, left out at full health), `build_progress` when unfinished, and `order` (current command, own units
-only). An enemy known only from radar has `radar: true` and no `name`. A remembered building has `unit_id`, `name`, `x`,
-`z`, `max_range` when it is armed, and `last_seen`.
-
-A remembered building stays listed until the team sees its place without it, so it may have been destroyed. The memory
-begins when a client first gets the team.
-
 ### Orders
 
 | Method | Params | Result |
@@ -243,6 +218,31 @@ order fails only when no other is left.
 | `fire_state` | `state`: `hold_fire`, `return_fire`, `fire_at_will` |
 | `move_state` | `state`: `hold_position`, `maneuver`, `roam` |
 | `repeat`, `on_off`, `cloak` | `enabled` (boolean) |
+
+### Lists of units
+
+By default `list_units` gathers units within about 1000 elmos into areas, the largest first, or the nearest first when
+`x`, `z` and `radius` are given:
+
+| Field of an area | Meaning |
+| --- | --- |
+| `x`, `z` | The centre of its units |
+| `units` | `{name: count}`, with radar contacts under `unknown`. Own factories and mobile units have a list of unit IDs instead of the count, and with `detail` `ids` every unit does |
+| `orders` | `{order: count}` for own finished factories and mobile units, `none` included |
+| `unfinished` | `{name: count}` of the units under construction, which `units` includes |
+| `health` | The mean, 0 to 1, left out when it rounds to 1 |
+| `remembered` | Like `units`, for the enemy buildings that the team saw earlier and cannot see now |
+
+`remembered_armed`, next to `areas`, is `{name: {max_range, places}}` for the armed ones of those buildings. Each place
+is `[x, z, last_seen]`, the last in game seconds.
+
+With `detail` `units`, each unit is a row in `units`: `unit_id`, `name`, `team_id` (left out for own units), `x`, `z`,
+`health` (0 to 1, left out at full health), `build_progress` when unfinished, and `order` (current command, own units
+only). An enemy known only from radar has `radar: true` and no `name`. A remembered building has `unit_id`, `name`, `x`,
+`z`, `max_range` when it is armed, and `last_seen`.
+
+A remembered building stays listed until the team sees its place without it, so it may have been destroyed. The memory
+begins when a client first gets the team.
 
 ## Text from the game
 

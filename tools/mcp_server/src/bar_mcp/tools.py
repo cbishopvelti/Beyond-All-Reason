@@ -62,8 +62,8 @@ class ListUnits(Params):
 
     An area has its centre, and `units` by name: IDs for your factories and mobile units, counts for the rest, `unknown`
     for enemies seen only on radar. Its `health` is the mean, from 0 to 1, left out when full.
-    `remembered` are enemy buildings that you saw earlier and cannot see now: they may be gone. `remembered_armed` has the
-    range of the armed ones in elmos, and their places as `[x, z, last_seen]`. To attack one, give its `x` and `z`.
+    `remembered` are enemy buildings that you saw earlier and cannot see now: they may be gone. `remembered_armed` has
+    the range of the armed ones in elmos, and their places as `[x, z, last_seen]`. To attack one, give its `x` and `z`.
 
     Rows for single units cost far more to read, so ask for them only with a filter. `x`, `z` and `radius` go together.
     """
@@ -116,8 +116,8 @@ class FindBuildPosition(Params):
 class ListFeatures(Params):
     """Wrecks, rocks and trees near a place, with the metal and energy that reclaiming them gives.
 
-    They are gathered into circles, whose `x`, `z` and `radius` a reclaim or resurrect order takes. `wrecks` are the units
-    that can be resurrected.
+    They are gathered into circles, whose `x`, `z` and `radius` a reclaim or resurrect order takes. `wrecks` are the
+    units that can be resurrected.
     """
 
     x: X
