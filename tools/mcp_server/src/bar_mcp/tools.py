@@ -7,10 +7,11 @@ against the game; the models give the LLM a schema and catch mistakes that need 
 from __future__ import annotations
 
 import inspect
+import re
 from typing import Annotated, Any, Literal
 
 from mcp.types import Tool, ToolAnnotations
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 # Claude Desktop cut a longer call off, and the update was lost with it.
 MAX_WAIT_SECONDS = 120
@@ -37,6 +38,11 @@ X = Annotated[float, Field(description="Elmos from the west edge")]
 Z = Annotated[float, Field(description="Elmos from the north edge")]
 Radius = Annotated[float, Field(gt=0, description="Elmos")]
 UnitName = Annotated[str, Field(description="Internal unit name, such as armcom")]
+Code = Annotated[
+    str,
+    BeforeValidator(lambda code: re.sub(r"[\s-]", "", code).upper() if isinstance(code, str) else code),
+    Field(pattern="^[A-Z0-9]{4}$"),
+]
 Facing = Annotated[int, Field(ge=0, le=3, description="0 south, 1 east, 2 north, 3 west. Default 0")]
 
 
@@ -372,6 +378,15 @@ class SetGameSpeed(Params):
     paused: bool | None = None
 
 
+class JoinWithCode(Params):
+    """Take the team that has this code, from the lobby or the match. The player gives you the code.
+
+    You leave the team you had. After joining, wait for the match to start.
+    """
+
+    code: Annotated[Code, Field(description="Four letters and digits, such as K7QD")]
+
+
 class WaitForUpdate(Params):
     """Wait for the next update about the game, and return it.
 
@@ -414,6 +429,7 @@ ORDERS: dict[str, type[Params]] = {
 }
 METHODS = QUERIES | ORDERS
 WAIT_FOR_UPDATE = "wait_for_update"
+JOIN = "join"
 
 
 def shorten_schema(schema: Any) -> Any:

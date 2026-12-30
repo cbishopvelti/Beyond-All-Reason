@@ -1488,6 +1488,8 @@
 			"title": "AI players",
 			"ownTeam": "%{name} (you)",
 			"nobody": "Nobody",
+			"code": "Code %{code}",
+			"joinHelp": "To connect a chat, ask it to join with the code of its team.",
 			"waiting": "Without a team: %{names}",
 			"noClients": "No AI is connected. Waiting for one on port %{port}.",
 			"noTeams": "No team is open to AIs. To open one, pick an AI over MCP or Inactive AI for it in the lobby.",

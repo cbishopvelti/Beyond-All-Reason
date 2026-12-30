@@ -2,12 +2,13 @@
 
 local MCP_AI = "MCPAI"
 local ANY_NAME = "AI over MCP"
+local IN_LOBBY = "The match has not started, and you have no team yet. "
 
 local Picks = {}
 
 ---@class McpHelper who plays the player's own team together with the player
----@field mode "anyone"|"nobody"|"client" `anyone` is for the first that asks
----@field clientKey string? for `client`
+---@field mode "code"|"client"|"nobody" whoever joins with a code, or a client picked by name
+---@field clientKey string? the code or the client's own key
 ---@field name string? for `client`
 
 ---@class McpPick
@@ -20,8 +21,8 @@ local Picks = {}
 
 ---@param lobby table
 ---@param aiName string
----@return string?
-local function getKey(lobby, aiName)
+---@return string? clientKey
+function Picks.GetKey(lobby, aiName)
 	local status = lobby:GetUserBattleStatus(aiName)
 	local options = status and status.aiOptions
 	return type(options) == "table" and options.mcp_client or nil
@@ -32,7 +33,7 @@ end
 function Picks.GetAis(lobby)
 	local names = {}
 	for _, aiName in ipairs(lobby.battleAis) do
-		local clientKey = getKey(lobby, aiName)
+		local clientKey = Picks.GetKey(lobby, aiName)
 		if clientKey and not names[clientKey] then
 			names[clientKey] = aiName
 		end
@@ -40,13 +41,27 @@ function Picks.GetAis(lobby)
 	return names
 end
 
----"Clone AI" in the lobby copies the client too. The copies become teams for any client.
 ---@param lobby table
-function Picks.ReleaseClones(lobby)
+---@param aiName string
+---@param clientKey string
+function Picks.SetKey(lobby, aiName, clientKey)
+	lobby:GetUserBattleStatus(aiName).aiOptions = { mcp_client = clientKey } -- a new table, since clones share theirs
+end
+
+---Gives a code to each AI over MCP that has none. "Clone AI" in the lobby copies the client too, so clones also get one.
+---@param lobby table
+---@param newCode fun(): string
+function Picks.GiveCodes(lobby, newCode)
+	for _, aiName in ipairs(lobby.battleAis) do
+		local status = lobby:GetUserBattleStatus(aiName)
+		if status and status.aiLib == MCP_AI and not Picks.GetKey(lobby, aiName) then
+			Picks.SetKey(lobby, aiName, newCode())
+		end
+	end
 	local clones = {}
 	local first = Picks.GetAis(lobby)
 	for _, aiName in ipairs(lobby.battleAis) do
-		local clientKey = getKey(lobby, aiName)
+		local clientKey = Picks.GetKey(lobby, aiName)
 		if clientKey and first[clientKey] ~= aiName then
 			clones[#clones + 1] = aiName
 		end
@@ -62,11 +77,18 @@ function Picks.ReleaseClones(lobby)
 		while isTaken[("%s (%d)"):format(ANY_NAME, number)] do
 			number = number + 1
 		end
-		lobby:AddAi(("%s (%d)"):format(ANY_NAME, number), MCP_AI, status.allyNumber, status.aiVersion, nil, {
-			teamColor = status.teamColor,
-			side = status.side,
-			handicap = status.handicap,
-		})
+		lobby:AddAi(
+			("%s (%d)"):format(ANY_NAME, number),
+			MCP_AI,
+			status.allyNumber,
+			status.aiVersion,
+			{ mcp_client = newCode() },
+			{
+				teamColor = status.teamColor,
+				side = status.side,
+				handicap = status.handicap,
+			}
+		)
 	end
 end
 
@@ -124,10 +146,18 @@ function Picks.Get(lobby, helper, clientKey, getFaction)
 end
 
 ---@param pick McpPick?
+---@param code string? that the client joined with
 ---@return string text for the client
-function Picks.Explain(pick)
-	if not pick then
-		return "The match has not started, and the player has not picked you for a team in the lobby yet."
+function Picks.Explain(pick, code)
+	if not pick and code then
+		return IN_LOBBY
+			.. ("No team in the lobby has the code %s now. Ask the player for the present code, and join again with it."):format(
+				code
+			)
+	elseif not pick then
+		return IN_LOBBY
+			.. "Ask the player for the code that the lobby shows beside their name or their AI, and join again with it. "
+			.. "They can also pick you by name there."
 	end
 	local task = pick.role == "helper" and "to help with their own team" or 'to play as "' .. pick.name .. '"'
 	return ("The player picked you %s, on Team %d. The match has not started: wait for it with wait_for_update."):format(

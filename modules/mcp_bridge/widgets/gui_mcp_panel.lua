@@ -20,6 +20,7 @@ local FittedText = require("luaui/Include/keybind_text")
 ---@field name string
 ---@field isOwn boolean
 ---@field clientID integer?
+---@field code string? with which a client gets the team
 
 ---@class McpPanelClient
 ---@field clientID integer
@@ -170,6 +171,12 @@ local function getNotes()
 		text[#text + 1] = WARNING_TEXT .. BAR.I18N("ui.mcpPanel.problem", { problem = cleanName(status.problem) })
 	elseif status.listening and #clients == 0 then
 		text[#text + 1] = DIM_TEXT .. BAR.I18N("ui.mcpPanel.noClients", { port = status.port })
+	end
+	for _, team in ipairs(teams) do
+		if status.listening and team.code and not team.clientID then
+			text[#text + 1] = DIM_TEXT .. BAR.I18N("ui.mcpPanel.joinHelp")
+			break
+		end
 	end
 	local waiting = {}
 	for _, client in ipairs(clients) do
@@ -349,7 +356,8 @@ local function drawPanel()
 		end
 		printLine(name, left + rowHeight * 0.75, selector.left - padding, row.area)
 		local client = getClient(team.clientID)
-		local player = client and cleanName(client.name) or DIM_TEXT .. BAR.I18N("ui.mcpPanel.nobody")
+		local player = client and cleanName(client.name)
+			or DIM_TEXT .. BAR.I18N(team.code and "ui.mcpPanel.code" or "ui.mcpPanel.nobody", { code = team.code })
 		printLine(player, selector.left + 2 * padding, selector.right - rowHeight * ARROW_ROOM, row.area)
 	end
 	printLines(notes, headerArea.bottom - #rows * rowHeight)

@@ -13,6 +13,7 @@ function widget:GetInfo()
 end
 
 local ClientNames = require("modules/mcp_bridge/client_names")
+local Codes = require("modules/mcp_bridge/codes")
 local GameSpeed = require("modules/mcp_bridge/game_speed")
 local Listener = require("modules/mcp_bridge/listener")
 local Seats = require("modules/mcp_bridge/seats")
@@ -22,7 +23,8 @@ local PROTOCOL = 2
 local DEFAULT_PORT = 51235
 local REFUSAL_CHECK_SECONDS = 1
 
-local NO_TEAM_FREE = "No team is free. The player gives out teams in the MCP panel."
+local NO_TEAM_FREE = 'No team is free for you. The "AI players" panel in the game shows a code for each team that is: '
+	.. "ask the player for it, and join again with it. They can also pick you there by name."
 local TEAM_TAKEN = "The player took your team away, and gives out teams in the MCP panel."
 
 ---@class McpClient
@@ -323,11 +325,13 @@ function bridge.GetTeams()
 	local teams = {}
 	for i, teamID in ipairs(playableTeamIDs) do
 		local seat = seats:ofTeam(teamID)
+		local chosenKey = chosenKeys[teamID]
 		teams[i] = {
 			teamID = teamID,
 			name = getTeamName(teamID),
 			isOwn = teamID == ownTeamID,
 			clientID = seat and seat.clientID,
+			code = Codes.IsCode(chosenKey) and chosenKey or nil,
 		}
 	end
 	return teams

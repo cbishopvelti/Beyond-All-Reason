@@ -74,6 +74,11 @@ class Inbox:
         self._known_summary: dict[str, Any] | None = None
         self._filled = asyncio.Event()
 
+    def clear(self) -> None:
+        """Forget everything, as if the LLM had just come."""
+        self.seat = self.lobby = self._told_seat = self._told_pick = self._update = self._known_summary = None
+        self._filled.clear()
+
     def set_seat(self, seat: Seat | None, reason: str = "", lobby: dict[str, Any] | None = None) -> None:
         """`lobby` is the team that the player picked for the LLM, before the match."""
         self.no_seat_reason = reason
@@ -162,6 +167,7 @@ class Game:
         self._welcome: dict[str, Any] = {}
         self._previous: dict[str, Any] | None = None
         self._requests: dict[int, asyncio.Future[Any]] = {}
+        self._retry = asyncio.Event()
         self._last_id = 0
 
     @property
@@ -188,7 +194,22 @@ class Game:
                 # ValueError is a line over the limit, after which the stream cannot be followed.
                 logger.debug("No connection to the game: %s", error)
                 self._problem = NO_GAME
-            await asyncio.sleep(delay)
+            try:
+                async with asyncio.timeout(delay):
+                    await self._retry.wait()
+            except TimeoutError:
+                pass
+            self._retry.clear()
+
+    async def join_with(self, code: str) -> None:
+        """Ask the game for the team that has this code, over a new connection."""
+        self.client_key = code
+        self._previous = None
+        self._problem = NO_GAME
+        self.inbox.clear()
+        self._retry.set()
+        if self._writer is not None:
+            self._writer.close()
 
     async def request(self, method: str, params: dict[str, Any]) -> Any:
         if self._writer is None or self.problem is not None:
@@ -222,6 +243,8 @@ class Game:
             writer.write(encode(hello))
             async with asyncio.timeout(WELCOME_TIMEOUT):
                 answer = parse(await reader.readline()) or {}
+            if self.client_key != hello["client_key"]:
+                return True  # joined with a code meanwhile
             if answer.get("type") == "rejected":
                 problem = f"The game refused the connection: {answer.get('reason')}"
                 if problem != self._problem:

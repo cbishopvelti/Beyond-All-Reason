@@ -8,6 +8,9 @@ describe("MCP AI List, the lobby add-on", function()
 	local window ---@type table the lobby's Choose AI window
 	local rows ---@type table<string, table> buttons by row ID
 	local selector ---@type table? on the player's row
+	local codeButtons ---@type table<string, table> on the rows of AIs, by name
+	local dialog ---@type table? the window that is open
+	local clipboard ---@type string?
 	local lobbyListeners ---@type table<string, function>
 	local gameName ---@type string empty in the menu
 
@@ -43,7 +46,7 @@ describe("MCP AI List, the lobby add-on", function()
 
 	before_each(function()
 		widget, listener, sent, rows, lobbyListeners, gameName = {}, nil, {}, {}, {}, ""
-		selector = nil
+		selector, dialog, clipboard, codeButtons = nil, nil, nil, {}
 		lobby = newLobby()
 		local AiListWindow = {
 			SetAllyTeam = function(self, allyTeam)
@@ -68,11 +71,23 @@ describe("MCP AI List, the lobby add-on", function()
 		local setCaption = function(self, caption)
 			self.caption = caption
 		end
+		local function newControl(_, control)
+			control.SetCaption = setCaption
+			if control.name == "mcpCodeButton" then
+				codeButtons[control.parent.user] = control
+			elseif control.parent and control.parent.shown then
+				table.insert(control.parent.shown, control)
+			end
+			return control
+		end
 		local env = SpecEnv.new({
 			widget = widget,
 			WG = {
 				Chobby = {
 					AiListWindow = AiListWindow,
+					PriorityPopup = function()
+						return { ClosePopup = function() end }
+					end,
 					Configuration = {
 						gameConfig = {},
 						GetFont = function() end,
@@ -83,10 +98,19 @@ describe("MCP AI List, the lobby add-on", function()
 				},
 				Chili = {
 					Image = { New = function() end },
-					Button = {
-						New = function(_, button)
-							button.SetCaption = setCaption
-							return button
+					Button = { New = newControl },
+					TextBox = { New = newControl },
+					Window = {
+						New = function(_, window)
+							window.shown = {}
+							function window:ClearChildren()
+								self.shown = {}
+							end
+							function window:Dispose()
+								dialog = nil
+							end
+							dialog = window
+							return window
 						end,
 					},
 					ComboBox = {
@@ -101,10 +125,14 @@ describe("MCP AI List, the lobby add-on", function()
 					},
 				},
 				UserHandler = {
-					GetSingleplayerUser = function()
+					GetSingleplayerUser = function(name)
 						return {
+							user = name,
 							GetChildByName = function()
-								return selector
+								if name == "Chris" then
+									return selector
+								end
+								return codeButtons[name]
 							end,
 						}
 					end,
@@ -113,6 +141,8 @@ describe("MCP AI List, the lobby add-on", function()
 			},
 			includes = {
 				["LuaMenu/mcp_bridge/client_names.lua"] = VFS.Include("modules/mcp_bridge/client_names.lua"),
+				["LuaMenu/mcp_bridge/codes.lua"] = VFS.Include("modules/mcp_bridge/codes.lua"),
+				["LuaMenu/mcp_bridge/client_setup.lua"] = VFS.Include("modules/mcp_bridge/client_setup.lua"),
 				["LuaMenu/mcp_bridge/picks.lua"] = VFS.Include("modules/mcp_bridge/lobby/picks.lua"),
 				["LuaMenu/mcp_bridge/listener.lua"] = {
 					new = function(_, callbacks)
@@ -136,6 +166,9 @@ describe("MCP AI List, the lobby add-on", function()
 			Spring = {
 				GetConfigInt = function(_, default)
 					return default
+				end,
+				SetClipboard = function(text)
+					clipboard = text
 				end,
 				GetGameName = function()
 					return gameName
@@ -183,6 +216,99 @@ describe("MCP AI List, the lobby add-on", function()
 		selector.OnSelect[1](selector, table.getKeyOf(selector.items, item))
 		widget:Update()
 	end
+
+	---@return string? code on the player's row
+	local function getOwnCode()
+		widget:Update()
+		return selector.caption:match("^AI help: code (%w+)$")
+	end
+
+	---@return string? code on the row of the AI
+	local function getCode(aiName)
+		widget:Update()
+		return codeButtons[aiName].caption:match("^Code (%w+)$")
+	end
+
+	---@return string text of the open window
+	local function readDialog()
+		widget:Update()
+		local texts = {}
+		for _, control in ipairs(dialog.shown) do
+			texts[#texts + 1] = control.text or control.caption
+		end
+		return table.concat(texts, "\n")
+	end
+
+	local function press(caption)
+		for _, button in ipairs(dialog.shown) do
+			if button.caption == caption then
+				button.OnClick[1](button)
+				return
+			end
+		end
+		error("no button " .. caption)
+	end
+
+	describe("a code", function()
+		it("connects a chat to the player, from a window that says when it has joined", function()
+			choose("Connect a chat...")
+			local code = getOwnCode()
+			assert.are.equal(4, #code)
+			assert.is_truthy(readDialog():find("Waiting for a chat", 1, true))
+			press("Copy message")
+			assert.is_truthy(clipboard:find(code, 1, true))
+
+			connect(1, "red", code)
+			assert.is_truthy(readDialog():find('"red" is connected', 1, true))
+			assert.are.equal("AI help: red", selector.caption)
+			assert.are.equal("helper", read(1)[2].lobby.role)
+			lobbyListeners.OnBattleAboutToStart()
+			assert.are.equal(code, lobby.modoptions.mcp_player_client)
+		end)
+
+		it("connects a chat to an AI, which shows who plays it", function()
+			openAiList(1)
+			click("mcp:any")
+			local code = getCode("AI over MCP (1)")
+			assert.is_truthy(readDialog():find("Code: " .. code, 1, true))
+			assert.are_not.equal(getOwnCode(), code)
+			connect(1, "red", code)
+			assert.are.equal("AI over MCP (1)", read(1)[2].lobby.name)
+			assert.are.equal("red", codeButtons["AI over MCP (1)"].caption)
+			assert.are.equal(code, lobby.statuses["AI over MCP (1)"].aiOptions.mcp_client)
+		end)
+
+		it("is for one chat", function()
+			local code = getOwnCode()
+			connect(1, "red", code)
+			connect(2, "blue", code)
+			assert.are.equal("rejected", sent[2][1].type)
+			listener.onClose(1)
+			connect(3, "blue", code)
+			assert.are.equal("helper", read(3)[2].lobby.role)
+		end)
+
+		it("ends when the player wants another chat, or nobody", function()
+			local code = getOwnCode()
+			connect(1, "red", code)
+			read(1)
+			choose("Connect a chat...")
+			press("Connect another chat")
+			assert.are_not.equal(code, getOwnCode())
+			local seat = read(1)[1]
+			assert.is_nil(seat.lobby)
+			assert.is_truthy(seat.reason:find("No team in the lobby has the code " .. code, 1, true))
+			choose("Nobody")
+			assert.are.equal("AI help: nobody", selector.caption)
+		end)
+
+		it("comes to an AI that was added without one", function()
+			lobby:AddAi("MCPAI (1)", "MCPAI", 1)
+			lobby:AddAi("SimpleAI (1)", "SimpleAI", 1)
+			assert.are.equal(4, #getCode("MCPAI (1)"))
+			assert.is_nil(codeButtons["SimpleAI (1)"])
+		end)
+	end)
 
 	it("tells a client that there is no team yet, once", function()
 		connect(1, "claude-code", "abc")
@@ -243,7 +369,7 @@ describe("MCP AI List, the lobby add-on", function()
 		assert.are.equal("red (plays on Team 2)", rows["mcp:abc"].caption)
 
 		choose("red (plays on Team 2)")
-		assert.are.equal("AI help: whoever asks", selector.caption)
+		assert.is_truthy(getOwnCode())
 		choose("blue")
 		assert.are.equal("AI help: blue", selector.caption)
 		openAiList(1)
@@ -259,7 +385,7 @@ describe("MCP AI List, the lobby add-on", function()
 		lobby:AddAi("red (2)", "MCPAI", 1, nil, lobby.statuses["red (1)"].aiOptions, { side = 1 })
 		widget:Update()
 		assert.are.same({ "red (1)", "AI over MCP (1)" }, lobby.battleAis)
-		assert.is_nil(lobby.statuses["AI over MCP (1)"].aiOptions)
+		assert.are.equal(4, #getCode("AI over MCP (1)"))
 		assert.are.equal(1, lobby.statuses["AI over MCP (1)"].allyNumber)
 	end)
 
@@ -275,26 +401,20 @@ describe("MCP AI List, the lobby add-on", function()
 			assert.are.equal("abc", lobby.modoptions.mcp_player_client)
 		end)
 
-		it("starts with the first client that asks, unless the player wants nobody", function()
-			connect(1, "red", "abc", true)
-			widget:Update()
+		it("says when the client has gone, and gives the player to no other", function()
+			connect(1, "red", "abc")
+			choose("red")
 			assert.are.equal("AI help: red", selector.caption)
 			listener.onClose(1)
 			widget:Update()
 			assert.are.equal("AI help: red (offline)", selector.caption)
 
 			choose("Nobody")
-			connect(2, "blue", "def", true)
+			connect(2, "blue", "def", true) -- asks to help
 			widget:Update()
 			assert.are.equal("AI help: nobody", selector.caption)
 			lobbyListeners.OnBattleAboutToStart()
 			assert.are.equal("none", lobby.modoptions.mcp_player_client)
-		end)
-
-		it("leaves the match without a word of it while anyone may help, also after another pick", function()
-			lobby.modoptions.mcp_player_client = "abc"
-			lobbyListeners.OnBattleAboutToStart()
-			assert.is_nil(lobby.modoptions.mcp_player_client)
 		end)
 
 		it("is gone while the player spectates, who then has no team to share", function()
