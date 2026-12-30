@@ -119,7 +119,7 @@ Events of one type within 1000 elmos become one, with `units` in place of the si
 
 | Mode | How the LLM gets updates | Works in |
 | --- | --- | --- |
-| Default | It calls `wait_for_update`, which returns when there is an update, or after `timeout_seconds` (default 50) | Any MCP client |
+| Default | It calls `wait_for_update`, which returns when there is an update, or after `timeout_seconds` (default 50, at most 120) | Any MCP client |
 | `--channel` | The server pushes them into the session, and `wait_for_update` is left out | Claude Code |
 
 Some clients cut a tool call off sooner than 50 seconds. If `wait_for_update` fails there, ask the LLM to pass a lower

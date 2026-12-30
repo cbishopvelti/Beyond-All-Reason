@@ -24,7 +24,13 @@ from pydantic import ValidationError
 from bar_mcp.digest import digest_order_results
 from bar_mcp.game import DEFAULT_PORT, Game, GameError
 from bar_mcp.lobby import InstallError, install
-from bar_mcp.tools import METHODS, WAIT_FOR_UPDATE, WaitForUpdate, describe
+from bar_mcp.tools import (
+    MAX_WAIT_SECONDS,
+    METHODS,
+    WAIT_FOR_UPDATE,
+    WaitForUpdate,
+    describe,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -35,12 +41,11 @@ CHANNEL_NOTIFICATION = "notifications/claude/channel"
 QUIET_SECONDS = 5.0
 
 INSTRUCTIONS = """\
-You command one team in Beyond All Reason, a real-time strategy game that keeps running while you think. Destroy the \
-enemy commanders and keep yours alive.
+You command one team in Beyond All Reason, a real-time strategy game that keeps running while you think.
 
-Start with get_summary, get_map and list_teams. An economy comes first: metal extractors on metal spots, then energy, \
-then a factory, then more builders. Keep builders and factories busy by queueing several orders at once. Positions are \
-x and z in elmos from the north-west corner. You see only what your team sees.
+Once you have a team and the match has started, call get_guide, once per match: it says how this one is won and how to play it. \
+Then get_summary, get_map and list_teams. Keep builders and factories busy by queueing several orders at once. \
+Positions are x and z in elmos from the north-west corner. You see only what your team sees.
 
 A `seat` tells you which team is yours. It comes with an update or after a tool's result, first when you get a team, \
 and again whenever the player moves you or a new match starts. From then on, forget the units and orders you knew: they \
@@ -160,7 +165,7 @@ class BridgeServer(Server):
 
     async def _wait_for_update(self, game: Game, timeout_seconds: float) -> dict[str, Any]:
         try:
-            async with asyncio.timeout(timeout_seconds):
+            async with asyncio.timeout(min(timeout_seconds, MAX_WAIT_SECONDS)):
                 # Another call may take the update first.
                 while (update := game.inbox.take()) is None:
                     await game.inbox.wait()

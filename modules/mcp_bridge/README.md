@@ -30,6 +30,7 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 | `teams.lua` | Which teams may be played, their names and factions |
 | `gadgets/api_mcp_bridge.lua` | The gadget: runs methods as a team, records events, gives checked orders in synced code |
 | `queries.lua` | Read-only methods |
+| `guide.lua` | The strategy guide of `get_guide` |
 | `orders.lua` | Methods that act |
 | `order_message.lua` | An order on its way from unsynced to synced code |
 | `game_speed.lua` | `set_game_speed`, which the widget runs itself |
@@ -37,6 +38,7 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 | `build_sites.lua` | Where buildings are queued, so that new ones do not cancel them |
 | `enemy_memory.lua` | The enemy buildings that a team saw and cannot see now |
 | `areas.lua` | Gathers units and features into areas |
+| `factory_exits.lua` | Finds factories with a unit that does not get out |
 | `updates.lua` | When an update is sent, and the events it carries |
 
 ## Who plays what
@@ -145,8 +147,9 @@ the same area merge until they are sent, and `count` says how many there were.
 | `game_start` | |
 | `game_over` | `won` (boolean) |
 | `unit_finished` | `unit_id`, `name`, `x`, `z` |
-| `unit_destroyed` | `unit_id`, `name`, `x`, `z`, `count`, `attackers`, `unknown_attacker`: one of the team's own |
+| `unit_destroyed` | `unit_id`, `name`, `x`, `z`, `count`, `attackers`, `unknown_attacker`: one of the team's own. Left out for those that the team reclaimed, cancelled, left unfinished until they decayed, or replaced with an upgrade |
 | `unit_idle` | `unit_id`, `name`, `x`, `z`: a builder or factory with an empty queue. Left out if it has orders again |
+| `factory_blocked` | `unit_id`, `name`, `x`, `z`, `blocked_by` (`unit_id`, `name`): a unit has stood in the factory for 10 seconds. Sent once for each such unit |
 | `under_attack` | `x`, `z`, `count`, `names`, `attackers`, `unknown_attacker`: own units damaged near a point |
 | `enemy_spotted` | `unit_id`, `name`, `x`, `z`, `count`: not one that was in sight less than 3 minutes before, and a building only once |
 | `enemy_destroyed` | `unit_id`, `name`, `x`, `z`, `count`: only when the team could see it |
@@ -160,7 +163,8 @@ there were others.
 The server shortens updates for the LLM: see its [README](../../tools/mcp_server/README.md#updates).
 
 Defaults: `interval_seconds` 30, `min_gap_seconds` 10, `wake_on` `game_start`, `game_over`, `under_attack`,
-`unit_idle`, `unit_destroyed`.
+`unit_idle`, `unit_destroyed`, `factory_blocked`. An `under_attack` that hit only unarmed buildings and economy wakes from
+its third hit on.
 
 ## Methods
 
@@ -178,6 +182,7 @@ turrets find their own work, so they are never reported idle.
 | Method | Params | Result |
 | --- | --- | --- |
 | `get_summary` | | `frame`, `time`, `paused`, `speed`, `started`, `over`, `team_id`, `faction`, `metal` and `energy` (each `current`, `storage`, `income`, `expense`, `pull`), `own_units` (`{name: count}`), `under_construction` (count), `idle_builders` and `idle_factories` (unit ID lists), `visible_enemies` (`{name: count}`, with radar contacts under `unknown`), `remembered_enemies` (`{name: count}`, buildings seen earlier and not visible now), `wind` |
+| `get_guide` | | `win_condition` of this match, `guide` (text), `siege_ranges` (the team's own) and `enemy_defence_ranges` (each `{name: range}`, absent while the faction is unknown) |
 | `get_map` | | `name`, `width`, `height`, `min_ground`, `max_ground`, `water` (boolean), `wind_min`, `wind_max`, `tidal`, `start_position` (`x`, `z`), `metal_map` (true where metal is everywhere, and `metal_spots` is empty), `metal_spots` and `geo_spots` (each `[x, z]` pairs under `free`, `own`, `ally` or `enemy`, by who holds the spot; an empty one is absent) |
 | `list_teams` | | `teams`: `team_id`, `ally_team_id`, `relation` (`self`, `ally`, `enemy`), `faction`, `is_ai`, `dead`, `name` |
 | `list_units` | `scope` (`own`, `ally`, `enemy`; default `own`), `kind` (`builder`, `factory`, `combat`, `building`, `economy`), `name`, `x`, `z`, `radius`, `detail` (`areas`, `ids`, `units`; default `areas`), `limit` (of areas or units; default 100, max 500) | `areas` or `units`, as [below](#lists-of-units); `total` (units), `truncated` |
@@ -186,6 +191,21 @@ turrets find their own work, so they are never reported idle.
 | `list_build_options` | `unit_id` | `options`: `name`, `title`, `kind`, `metal_cost`, `energy_cost`, `tech_level` |
 | `find_build_position` | `name`, `x`, `z`, `radius` (default 600, max 2000), `facing` (0 to 3, default 0) | `x`, `z`, `facing` of the nearest legal position that overlaps no building your builders have queued. Extractors go to the nearest free spot |
 | `list_features` | `x`, `z`, `radius`, `detail` (`areas`, `features`; default `areas`), `limit` (of areas or features; default 50, max 500) | `areas`: `x`, `z` and `radius` of a circle around the features, `count`, `metal`, `energy`, `wrecks` (`{name: count}` of the units that can be resurrected). Or `features`: `feature_id`, `name`, `x`, `z`, `metal`, `energy`, `resurrectable` (unit name). `total` (features), `truncated` |
+
+#### The strategy guide
+
+An LLM reads `get_guide` once, but keeps it in its context for the whole match, so the result stays under 3600 characters
+(about 900 tokens). Names of units are those of the team's own faction. How the match is won, unit ranges and the advice on
+wind come from the running game.
+
+The rest is in `guide.lua`. It rests on the game's unit files and on the official guides to
+[starting](https://www.beyondallreason.info/guide/how-to-start-manage-your-economy),
+[economy](https://www.beyondallreason.info/guide/in-depth-look-at-economy),
+[advanced mechanics](https://www.beyondallreason.info/guide/important-knowledge-on-advanced-mechanics) and
+[air](https://www.beyondallreason.info/guide/basics-of-air-warfare). The targets by time are approximate. The one for 10
+minutes is the official guide's condition for tech 2; the timing of strong players and the one for 20 minutes come from a
+[community playbook](https://bar-for-new-players.pages.dev/standard-playbook.html). The ones for 5 and 30 minutes are
+estimates without a source.
 
 ### Orders
 

@@ -53,6 +53,7 @@ if gadgetHandler:IsSyncedCode() then
 end
 
 local EnemyMemory = require("modules/mcp_bridge/enemy_memory")
+local FactoryExits = require("modules/mcp_bridge/factory_exits")
 local Orders = require("modules/mcp_bridge/orders")
 local Queries = require("modules/mcp_bridge/queries")
 local UnitIdleStates = require("modules/unit_idle_states")
@@ -65,6 +66,15 @@ local RESOURCES = { "metal", "energy" }
 
 -- An enemy that comes back into sight sooner than this is not news.
 local RESPOTTED_AFTER = 180 * GAME_SPEED
+
+-- Ways in which the team's own units go that are no loss: it reclaimed or cancelled them, left them unfinished, or built
+-- a better one in their place, for which Lua code removes the old one.
+local PLANNED_DEATHS = {}
+for _, name in ipairs({ "Reclaimed", "ConstructionDecay", "FactoryCancel", "KilledByLua" }) do
+	PLANNED_DEATHS[Game.envDamageTypes[name]] = true
+end
+
+local MINOR_KINDS = { economy = true, building = true }
 
 -- In force only while a client has a team, because most games have none.
 local EVENT_CALLINS = {
@@ -83,6 +93,7 @@ local EVENT_CALLINS = {
 ---@field allyTeamID AllyteamID
 ---@field access table what CallAsTeam grants
 ---@field updates McpUpdates
+---@field factoryExits McpFactoryExits
 ---@field wasIdle table<UnitID, boolean>
 ---@field lastSpotted table<UnitID, integer> frame at which an enemy last came into sight
 ---@field isGameOverSent boolean
@@ -140,6 +151,7 @@ local function newView(seat)
 		allyTeamID = Spring.GetTeamAllyTeamID(teamID),
 		access = access,
 		updates = updates,
+		factoryExits = FactoryExits.new(),
 		wasIdle = {},
 		lastSpotted = {},
 		isGameOverSent = false,
@@ -229,7 +241,7 @@ local function recordUnit(view, name, unitID, attacker)
 			x = math.floor(x),
 			z = math.floor(z),
 			attacker = attacker,
-		}, Spring.GetGameFrame())
+		}, Spring.GetGameFrame(), name == "under_attack" and MINOR_KINDS[UnitKinds.GetKind(unitDefID)])
 	end
 end
 
@@ -279,6 +291,25 @@ end
 
 ---@param view McpTeamView
 ---@param frame integer
+local function recordBlockedFactories(view, frame)
+	for _, blocked in ipairs(view.factoryExits:check(view.seat.teamID, frame)) do
+		local x, _, z = Spring.GetUnitPosition(blocked.factoryID)
+		view.updates:record({
+			event = "factory_blocked",
+			unit_id = blocked.factoryID,
+			name = UnitDefs[Spring.GetUnitDefID(blocked.factoryID)].name,
+			x = math.floor(x),
+			z = math.floor(z),
+			blocked_by = {
+				unit_id = blocked.blockerID,
+				name = UnitDefs[Spring.GetUnitDefID(blocked.blockerID)].name,
+			},
+		}, frame)
+	end
+end
+
+---@param view McpTeamView
+---@param frame integer
 local function follow(view, frame)
 	for _, resource in ipairs(RESOURCES) do
 		local current, storage = Spring.GetTeamResources(view.seat.teamID, resource)
@@ -287,6 +318,7 @@ local function follow(view, frame)
 		end
 	end
 	recordNewlyIdle(view)
+	recordBlockedFactories(view, frame)
 	view.updates:tick(frame)
 end
 
@@ -369,10 +401,12 @@ function gadget:UnitFinished(unitID, _, unitTeam)
 	end
 end
 
-function gadget:UnitDestroyed(unitID, _, unitTeam, attackerID, _, attackerTeam)
+function gadget:UnitDestroyed(unitID, _, unitTeam, attackerID, _, attackerTeam, weaponDefID)
 	for teamID, view in pairs(views) do
 		if teamID == unitTeam then
-			recordHitAs(view, "unit_destroyed", unitID, attackerID, attackerTeam)
+			if not PLANNED_DEATHS[weaponDefID] or (attackerTeam and isEnemy(view, attackerTeam)) then
+				recordHitAs(view, "unit_destroyed", unitID, attackerID, attackerTeam)
+			end
 		elseif isEnemy(view, unitTeam) and Spring.IsUnitInLos(unitID, view.allyTeamID) then
 			recordUnitAs(view, "enemy_destroyed", unitID)
 			EnemyMemory.Forget(teamID, unitID)

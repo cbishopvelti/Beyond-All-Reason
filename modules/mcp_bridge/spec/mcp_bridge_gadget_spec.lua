@@ -1,7 +1,8 @@
 local SpecEnv = VFS.Include("spec/support/spec_env.lua")
 
 local HUMAN_TEAM, RED, BLUE, GAIA = 0, 1, 2, 3
-local BUILDER, TANK, TURRET = 1, 2, 3
+local BUILDER, TANK, TURRET, FACTORY = 1, 2, 3, 4
+local DEATHS = { Reclaimed = -11, ConstructionDecay = -12, FactoryCancel = -13, KilledByLua = -14, SelfD = -15 }
 
 describe("MCP Bridge gadget", function()
 	local gadget ---@type table<string, any>
@@ -56,11 +57,12 @@ describe("MCP Bridge gadget", function()
 				}),
 			},
 			CMD = { WAIT = 5 },
-			Game = { gameSpeed = 30 },
+			Game = { gameSpeed = 30, squareSize = 8, envDamageTypes = DEATHS },
 			UnitDefs = {
 				[BUILDER] = { name = "armck" },
 				[TANK] = { name = "armstump", speed = 80 },
 				[TURRET] = { name = "armllt", speed = 0 },
+				[FACTORY] = { name = "armvp", isFactory = true, xsize = 12, zsize = 12 },
 			},
 			includes = {
 				["modules/mcp_bridge/queries.lua"] = {
@@ -76,6 +78,9 @@ describe("MCP Bridge gadget", function()
 				},
 				["modules/mcp_bridge/orders.lua"] = {},
 				["modules/mcp_bridge/unit_kinds.lua"] = {
+					GetKind = function(unitDefID)
+						return unitDefID == FACTORY and "factory" or "combat"
+					end,
 					NeedsOrders = function(unitDefID)
 						return unitDefID == BUILDER
 					end,
@@ -120,10 +125,10 @@ describe("MCP Bridge gadget", function()
 				GetTeamResources = function()
 					return 500, 1000
 				end,
-				GetTeamUnitsByDefs = function(teamID)
+				GetTeamUnitsByDefs = function(teamID, unitDefIDs)
 					local ids = {}
 					for unitID, unit in pairs(units) do
-						if unit.team == teamID and unit.def == BUILDER then
+						if unit.team == teamID and table.contains(unitDefIDs, unit.def) then
 							ids[#ids + 1] = unitID
 						end
 					end
@@ -147,6 +152,12 @@ describe("MCP Bridge gadget", function()
 					if not readAs or readAs == unit.team or unit.seenBy[readAs] then
 						return 10.6, 0, 20.2
 					end
+				end,
+				GetUnitsInCylinder = function()
+					return { 12 }
+				end,
+				GetUnitIsBeingBuilt = function()
+					return false
 				end,
 				GetAllUnits = function()
 					return table.sortedKeys(units)
@@ -311,6 +322,34 @@ describe("MCP Bridge gadget", function()
 			assert.equal(21, hitBy(21, BLUE).attackers[1].unit_id)
 			assert.is_nil(hitBy(11, RED).attackers)
 			assert.is_nil(hitBy(nil, nil).unknown_attacker)
+		end)
+
+		it("tells no loss where the team gave a unit up itself", function()
+			start(false)
+			gadget:Update()
+			for _, name in ipairs({ "Reclaimed", "ConstructionDecay", "FactoryCancel", "KilledByLua" }) do
+				gadget:UnitDestroyed(12, TANK, RED, nil, nil, nil, DEATHS[name])
+			end
+			assert.same({}, eventsByClient()[51])
+			seats[1].seatID = 3
+			gadget:Update()
+			gadget:UnitDestroyed(12, TANK, RED, 21, TANK, BLUE, DEATHS.Reclaimed)
+			gadget:UnitDestroyed(11, BUILDER, RED, nil, nil, nil, DEATHS.SelfD)
+			assert.same({ "unit_destroyed", "unit_destroyed" }, eventsByClient()[51])
+		end)
+
+		it("reports a factory with a unit that cannot get out", function()
+			start(false)
+			units[15] = { team = RED, def = FACTORY, seenBy = {} }
+			gadget:Update()
+			assert.same({ "factory_blocked" }, eventsByClient()[51])
+			for _, delivery in ipairs(delivered) do
+				local event = delivery.message.events[1]
+				if event then
+					assert.equal("armvp", event.name)
+					assert.same({ unit_id = 12, name = "armstump" }, event.blocked_by)
+				end
+			end
 		end)
 
 		it("reports a builder that runs out of orders once", function()

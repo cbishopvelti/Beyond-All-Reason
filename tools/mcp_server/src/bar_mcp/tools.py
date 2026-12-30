@@ -12,12 +12,16 @@ from typing import Annotated, Any, Literal
 from mcp.types import Tool, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
+# Claude Desktop cut a longer call off, and the update was lost with it.
+MAX_WAIT_SECONDS = 120
+
 EventName = Literal[
     "game_start",
     "game_over",
     "unit_finished",
     "unit_destroyed",
     "unit_idle",
+    "factory_blocked",
     "under_attack",
     "enemy_spotted",
     "enemy_destroyed",
@@ -44,6 +48,10 @@ class GetSummary(Params):
     `metal` and `energy` have `income`, `expense` and `pull` per second; `pull` over `income` with little in
     `current` means construction is stalling.
     """
+
+
+class GetGuide(Params):
+    """How this match is won, and a short strategy guide for your faction and this map. Read it once, at the start."""
 
 
 class GetMap(Params):
@@ -220,7 +228,7 @@ class SetUpdates(Params):
         list[EventName] | None,
         Field(
             description="Events that send an update at once; the others wait for the next one. Replaces the list, "
-            "which starts as game_start, game_over, under_attack, unit_idle, unit_destroyed"
+            "which starts as game_start, game_over, under_attack, unit_idle, unit_destroyed, factory_blocked"
         ),
     ] = None
 
@@ -228,8 +236,8 @@ class SetUpdates(Params):
 class SetGameSpeed(Params):
     """Pause or resume the game, or change its speed. Slow it down when it moves faster than you can answer.
 
-    A paused game sends no updates. The game refuses this while several LLMs play, and may refuse it when you do not
-    play the player's own team.
+    It works while you are the only LLM with a team, and either play the player's own team or the player only watches.
+    Otherwise the speed is the player's to change, so ask them. A paused game sends no updates.
     """
 
     speed: Annotated[float | None, Field(ge=0.1, le=20, description="1 is normal")] = None
@@ -244,15 +252,20 @@ class WaitForUpdate(Params):
     changed. `expense` is only given when it is less than `pull`. `events` in one area are merged, with the place and
     time of the first. An update has a `seat` when your team has changed. Call this whenever you have nothing left to do,
     and keep calling it until a game_over event. If it times out, `problem` says why you cannot play, if you cannot.
+
+    An under_attack or unit_destroyed event names the `attackers` that you can identify. A factory_blocked event means
+    that `blocked_by`, a new unit, cannot leave the factory: move it, or reclaim the building in its way.
     """
 
     timeout_seconds: Annotated[
-        float, Field(gt=0, le=600, description="Return without an update after this many real seconds")
+        float,
+        Field(gt=0, description=f"Return without an update after this many real seconds, at most {MAX_WAIT_SECONDS}"),
     ] = 50
 
 
 QUERIES: dict[str, type[Params]] = {
     "get_summary": GetSummary,
+    "get_guide": GetGuide,
     "get_map": GetMap,
     "list_teams": ListTeams,
     "list_units": ListUnits,
