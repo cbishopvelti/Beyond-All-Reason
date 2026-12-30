@@ -81,20 +81,6 @@ local function isBlocked(site)
 	return Spring.TestBuildOrder(site.defID, x, y, z, site.facing) == BLOCKED
 end
 
----@param unitIDs UnitID[]
----@param site McpRebuildSite
----@return UnitID?
-local function getNearest(unitIDs, site)
-	local nearest, nearestDistance
-	for _, unitID in ipairs(unitIDs) do
-		local distance = Troops.GetDistance(unitID, site.x, site.z)
-		if not nearest or distance < nearestDistance then
-			nearest, nearestDistance = unitID, distance
-		end
-	end
-	return nearest
-end
-
 function Rebuild.tick(troops, order)
 	for _, site in ipairs(order.sites) do
 		if checkBuilding(troops, site) then
@@ -103,7 +89,7 @@ function Rebuild.tick(troops, order)
 			site.retryFrame = troops.frame + RETRY_FRAMES
 			site.waitingFor = "another try, because the builder gave up"
 		elseif not site.builderID and troops.frame >= site.retryFrame then
-			local builderID = getNearest(Construction.GetFreeBuilders(troops, site.defID), site)
+			local builderID = Troops.GetNearest(Construction.GetFreeBuilders(troops, site.defID), site.x, site.z)
 			if not builderID then
 				site.waitingFor = "a free builder that can build it"
 			elseif Construction.IsDangerous(troops.teamID, site.x, site.z) then

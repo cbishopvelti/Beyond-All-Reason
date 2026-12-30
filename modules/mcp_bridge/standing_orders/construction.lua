@@ -98,15 +98,15 @@ function Construction.CheckBuilder(troops, site)
 end
 
 ---@param troops McpTroops
----@param unitDefID UnitDefID
----@return UnitID[] builderIDs those that can build it and have nothing to do
-function Construction.GetFreeBuilders(troops, unitDefID)
+---@param canDo fun(unitType: McpUnitType): boolean
+---@return UnitID[] builderIDs those that can do it and have nothing to do
+function Construction.GetFree(troops, canDo)
 	local builderIDs = {}
 	for _, member in ipairs(troops.members) do
 		local unitID = member.unitID
 		local unitType = Troops.GetType(unitID)
 		if
-			unitType.buildable[unitDefID]
+			canDo(unitType)
 			and not unitType.isFactory
 			and not member.retreat
 			and not troops.isTaken[unitID]
@@ -116,6 +116,15 @@ function Construction.GetFreeBuilders(troops, unitDefID)
 		end
 	end
 	return builderIDs
+end
+
+---@param troops McpTroops
+---@param unitDefID UnitDefID
+---@return UnitID[] builderIDs those that can build it and have nothing to do
+function Construction.GetFreeBuilders(troops, unitDefID)
+	return Construction.GetFree(troops, function(unitType)
+		return unitType.buildable[unitDefID] == true
+	end)
 end
 
 ---@param troops McpTroops

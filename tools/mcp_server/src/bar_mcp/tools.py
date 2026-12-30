@@ -31,7 +31,17 @@ EventName = Literal[
     "standing_order_ended",
     "group_empty",
 ]
-StandingOrder = Literal["retreat", "attack_when_gathered", "defend", "rebuild", "claim_metal"]
+StandingOrder = Literal[
+    "retreat",
+    "attack_when_gathered",
+    "defend",
+    "scout",
+    "avoid_guns",
+    "balance_economy",
+    "rebuild",
+    "claim_metal",
+    "reclaim",
+]
 
 X = Annotated[float, Field(description="Elmos from the west edge")]
 Z = Annotated[float, Field(description="Elmos from the north edge")]
@@ -248,7 +258,7 @@ class GiveOrders(Params):
 
 
 class Retreat(Params):
-    """Every member that is hurt goes to a safe place, waits there for repairs, and then rejoins the group."""
+    """A member that is hurt goes to `x`, `z`, waits there for repairs, and then rejoins the group."""
 
     x: X
     z: Z
@@ -257,19 +267,16 @@ class Retreat(Params):
 
 
 class AttackWhenGathered(Params):
-    """The members gather at `x`, `z`. Once `count` are there, they fight their way to `target_x`, `target_z`."""
+    """The members gather at `x`, `z`. Once `count` are there, they fight their way to the target."""
 
-    count: Annotated[int, Field(ge=1, le=500, description="Units to gather before the attack")]
+    count: Annotated[int, Field(ge=1, le=500)]
     x: X
     z: Z
     target_x: X
     target_z: Z
     repeat: Annotated[
         bool | None,
-        Field(
-            description="true: units that join later gather for another attack, and so on. "
-            "false, the default: all members attack once, and the standing order ends"
-        ),
+        Field(description="true: units that join later gather for the next attack. Default: one attack by all"),
     ] = None
 
 
@@ -279,19 +286,45 @@ class Defend(Params):
     x: X
     z: Z
     radius: Annotated[float, Field(gt=0, le=5000, description="Elmos")]
+    help_radius: Annotated[
+        float | None,
+        Field(gt=0, description="Also go to builders of yours that are attacked this near. The nearest group goes"),
+    ] = None
 
 
-class ClaimMetal(Params):
-    """Builders in the group put an extractor on every free metal spot within `radius` of `x`, `z`, nearest first."""
+class Scout(Params):
+    """The members look at every part of the area that was out of sight for `every` seconds, then return.
 
-    name: Annotated[str, Field(description="Extractor to build, such as armmex")]
+    Leave out `x`, `z` and `radius` for the whole map. What they find comes as enemy_spotted.
+    """
+
+    x: X | None = None
+    z: Z | None = None
+    radius: Radius | None = None
+    every: Annotated[float | None, Field(ge=30, le=3600, description="Default 120")] = None
+
+
+class AvoidGuns(Params):
+    """Ground units and ships stop before the reach of enemy defences you have seen, unless told to fight there."""
+
+    min_range: Annotated[
+        float | None, Field(gt=0, le=2500, description="Ignore guns with less. Default 800: light turrets")
+    ] = None
+
+
+class BalanceEconomy(Params):
+    """Builders add `power` when energy is about to run out, or `build_power` when metal piles up, near `x`, `z`."""
+
     x: X
     z: Z
-    radius: Radius
+    radius: Annotated[float, Field(gt=0, le=2000, description="Elmos")]
+    power: Annotated[str | None, Field(description="Such as armsolar")] = None
+    build_power: Annotated[str | None, Field(description="Such as armnanotc")] = None
+    limit: Annotated[int | None, Field(ge=1, le=100, description="Buildings until it ends. Default 10")] = None
 
 
 class Rebuild(Params):
-    """Builders in the group replace these buildings whenever one is destroyed."""
+    """Builders replace these buildings whenever one is destroyed."""
 
     unit_ids: Annotated[
         list[int],
@@ -299,24 +332,45 @@ class Rebuild(Params):
     ]
 
 
+class ClaimMetal(Params):
+    """Builders put an extractor on every free metal spot in the area, nearest first."""
+
+    name: Annotated[str, Field(description="Extractor to build, such as armmex")]
+    x: X
+    z: Z
+    radius: Radius
+
+
+class Reclaim(Params):
+    """Builders reclaim the wrecks in the area for metal, as they come."""
+
+    x: X
+    z: Z
+    radius: Radius
+
+
 class SetGroup(Params):
     """Make or change a named group of your units, and give it standing orders that it follows by itself.
 
-    Use this for whatever should happen faster than you can react. Everything you leave out stays as it is. A call can
-    do it all: `{"group": "army", "add": [5, 6], "join_from": [9], "retreat": {"x": 500, "z": 600},
-    "attack_when_gathered": {"count": 10, "x": 900, "z": 800, "target_x": 4000, "target_z": 4000, "repeat": true}}`.
+    Use this for whatever should happen faster than you can react, or again and again: each saves you many calls.
+    Everything you leave out stays as it is. A call can do it all: `{"group": "army", "add": [5, 6], "join_from": [9],
+    "retreat": {"x": 500, "z": 600}, "avoid_guns": {}, "attack_when_gathered": {"count": 10, "x": 900, "z": 800,
+    "target_x": 4000, "target_z": 4000, "repeat": true}}`.
 
     - A unit is in one group at most. `give_orders` takes `group` instead of `unit_ids`.
     - A group has one standing order of each kind. Giving it again replaces it, except that `rebuild` adds buildings.
+      Only one of attack_when_gathered, defend and scout.
     - retreat: choose a place with construction turrets or builders, because units repair themselves slowly.
     - attack_when_gathered: with `join_from` and `repeat`, a factory sends one wave after another.
-    - defend: for a combat group near what it guards. Not together with attack_when_gathered.
-    - rebuild, claim_metal: only idle builders of the group do this, so give it builders with nothing else to do. They
-      hold off while armed enemies are near. A building that you or the player removes on purpose is not rebuilt.
+    - avoid_guns: a `fight` or `attack` that leads to a place within the gun's reach is an assault, and goes ahead.
+    - balance_economy, rebuild, claim_metal, reclaim: idle builders of the group do this, in this order, so give it
+      builders with nothing else to do. They hold off while armed enemies are near. A building that you or the player
+      removes on purpose is not rebuilt.
+    - balance_economy: choose open ground, away from where factories let units out.
 
     Direct orders, yours or the player's, go before standing orders. An order to a `group` leaves out the members that are
-    retreating; naming one in `unit_ids` ends its retreat. A unit ordered elsewhere no longer gathers or defends: `add` it
-    again to have it do so.
+    retreating; naming one in `unit_ids` ends its retreat. A unit ordered elsewhere no longer gathers, defends or scouts:
+    `add` it again to have it do so.
     """
 
     group: Annotated[str, Field(min_length=1, max_length=40, description="A name you choose, such as army")]
@@ -332,8 +386,12 @@ class SetGroup(Params):
     retreat: Retreat | None = None
     attack_when_gathered: AttackWhenGathered | None = None
     defend: Defend | None = None
+    scout: Scout | None = None
+    avoid_guns: AvoidGuns | None = None
+    balance_economy: BalanceEconomy | None = None
     rebuild: Rebuild | None = None
     claim_metal: ClaimMetal | None = None
+    reclaim: Reclaim | None = None
     cancel: Annotated[list[StandingOrder] | None, Field(description="Standing orders to end")] = None
     disband: Annotated[bool | None, Field(description="true removes the group and its standing orders")] = None
 

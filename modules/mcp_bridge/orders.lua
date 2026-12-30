@@ -418,7 +418,7 @@ local function giveOrder(teamID, order, groups)
 	end
 	local unitCount, err = giveToUnits(teamID, order, unitIDs)
 	if unitCount and not (COMMANDS[order.command] or {}).isState then
-		groups:onDirectOrder(unitIDs)
+		groups:onDirectOrder(unitIDs, false)
 	end
 	return {
 		ok = unitCount ~= nil,

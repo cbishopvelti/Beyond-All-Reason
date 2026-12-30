@@ -95,7 +95,7 @@ Plasma shields{shield} stop cannon shells, yours and long-range ones, until drai
 DEFEND
 Put a turret or two at outer extractors, anti-air at home before enemy bombers come, and your commander behind the front: it fights well early, and is a target later.
 
-You think slower than the game runs. Queue long, use repeat on factories, and leave routine to groups with standing orders (set_group), which act at once without you. In the first minutes: claim_metal for a spare constructor, rebuild of your extractors for another, and an army with join_from your factory, retreat to your construction turrets, and defend or attack_when_gathered with repeat.]]
+You think slower than the game runs. Queue long, use repeat on factories, and leave routine to groups with standing orders (set_group), which act at once without you. In the first minutes: claim_metal and balance_economy for a spare constructor, rebuild of your extractors and reclaim for another, an army with join_from your factory, retreat to your construction turrets, avoid_guns, and defend or attack_when_gathered with repeat. Later a scout plane with scout.]]
 
 local Guide = {}
 

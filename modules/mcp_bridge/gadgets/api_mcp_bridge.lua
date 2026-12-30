@@ -486,7 +486,7 @@ end
 function gadget:UnitCommand(unitID, _, unitTeam, commandID, _, _, _, _, _, isFromLua)
 	-- Synced Lua gives the orders of clients and of groups. The engine calls a person's order synced too.
 	if views[unitTeam] and not isFromLua and not isStateCommand[commandID] and commandID ~= CMD.WAIT then
-		views[unitTeam].groups:onDirectOrder({ unitID })
+		views[unitTeam].groups:onDirectOrder({ unitID }, true)
 	end
 end
 
@@ -513,6 +513,9 @@ end
 function gadget:UnitDamaged(unitID, _, unitTeam, _, _, _, _, attackerID, _, attackerTeam)
 	if views[unitTeam] then
 		recordHitAs(views[unitTeam], "under_attack", unitID, attackerID, attackerTeam)
+		if attackerTeam and isEnemy(views[unitTeam], attackerTeam) then
+			views[unitTeam].groups:onHit(unitID)
+		end
 	end
 end
 

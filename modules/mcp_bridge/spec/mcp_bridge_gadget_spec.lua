@@ -61,7 +61,7 @@ describe("MCP Bridge gadget", function()
 					end,
 				}),
 			},
-			CMD = { WAIT = 5, ANY = 0xF00D },
+			CMD = { WAIT = 5, ANY = 0xF00D, FIGHT = 16, ATTACK = 20, AREA_ATTACK = 21, MANUALFIRE = 105 },
 			Game = { gameSpeed = 30, squareSize = 8, envDamageTypes = DEATHS, mapSizeX = 100, mapSizeZ = 100 },
 			UnitDefs = {
 				[BUILDER] = { name = "armck" },

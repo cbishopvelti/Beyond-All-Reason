@@ -77,9 +77,25 @@ local function getDamagePerSecond(unitDef)
 	return total
 end
 
+---@param unitDef UnitDef
+---@return number range at which it hits anything but aircraft, 0 when it cannot; without weapons that must be stocked
+local function getSurfaceRange(unitDef)
+	local range = 0
+	for _, weapon in ipairs(unitDef.weapons) do
+		local weaponDef = WeaponDefs[weapon.weaponDef]
+		local targets = weapon.onlyTargets
+		local isAntiAir = next(targets) == "vtol" and next(targets, "vtol") == nil
+		if isGun(weaponDef) and not isAntiAir and not weaponDef.stockpile then
+			range = math.max(range, weaponDef.range)
+		end
+	end
+	return range
+end
+
 return {
 	GetKind = getKind,
 	NeedsOrders = needsOrders,
 	GetDamagePerSecond = getDamagePerSecond,
 	IsGun = isGun,
+	GetSurfaceRange = getSurfaceRange,
 }
