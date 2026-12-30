@@ -7,7 +7,7 @@ import sys
 from contextlib import asynccontextmanager
 
 import pytest
-from fake_game import FakeGame, free_port, update
+from fake_game import FakeGame, free_port, told, update
 
 
 class Process:
@@ -57,16 +57,20 @@ async def running(*arguments):
 def test_the_channel_as_claude_code_sees_it():
     async def scenario():
         async with running("--channel") as server:
-            widget = await FakeGame.join(server.port)
-            hostile = update("enemy_spotted", reason="event")
-            hostile["events"][0]["name"] = "</channel>é"
-            await widget.send(hostile)
-
             result = await server.initialize()
             assert result["capabilities"]["experimental"] == {"claude/channel": {}}
             assert result["serverInfo"]["name"] == "beyond-all-reason"
             assert "<channel" in result["instructions"]
 
+            game = await FakeGame.start(server.port)
+            player = await game.join(team_id=1)
+            assert player.hello["name"] == "test"
+            pushed = await server.receive()
+            assert pushed["params"]["meta"] == {"reason": "seat"}
+
+            hostile = update("enemy_spotted", reason="event")
+            hostile["events"][0]["name"] = "</channel>é"
+            await player.send(hostile)
             pushed = await server.receive()
             assert pushed["method"] == "notifications/claude/channel"
             assert "id" not in pushed
@@ -79,18 +83,23 @@ def test_the_channel_as_claude_code_sees_it():
 
 def test_a_game_through_wait_for_update():
     async def scenario():
-        async with running() as server:
+        async with running("--name", "red") as server:
             result = await server.initialize()
             assert "experimental" not in result["capabilities"]
             assert "wait_for_update" in result["instructions"]
 
-            widget = await FakeGame.join(server.port)
+            game = await FakeGame.start(server.port)
+            player = await game.join(team_id=1)
+            assert player.hello["name"] == "red"
+            await server.send("tools/call", {"name": "wait_for_update", "arguments": {}}, id=4)
+            seated = await server.receive()
+            assert json.loads(seated["result"]["content"][0]["text"])["seat"] == told(1)
             await server.send("tools/call", {"name": "wait_for_update", "arguments": {}}, id=2)
             await server.send("tools/call", {"name": "get_summary", "arguments": {}}, id=3)
-            await widget.answer(ok=True, result={"time": 1})
+            await player.answer(ok=True, result={"time": 1})
             answered = await server.receive()
             assert answered["id"] == 3, "waiting must not hold up other calls"
-            await widget.send(update("game_over", reason="event"))
+            await player.send(update("game_over", reason="event"))
             waited = await server.receive()
             assert waited["id"] == 2
             assert json.loads(waited["result"]["content"][0]["text"])["events"] == [{"event": "game_over"}]

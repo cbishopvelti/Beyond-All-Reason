@@ -205,7 +205,8 @@ class SetUpdates(Params):
 class SetGameSpeed(Params):
     """Pause or resume the game, or change its speed. Slow it down when it moves faster than you can answer.
 
-    A paused game sends no updates.
+    A paused game sends no updates. The game refuses this while several LLMs play, and may refuse it when you do not
+    play the player's own team.
     """
 
     speed: Annotated[float | None, Field(ge=0.1, le=20, description="1 is normal")] = None
@@ -216,8 +217,9 @@ class WaitForUpdate(Params):
     """Wait for the next update about the game, and return it.
 
     Returns at once if something happened since you last called. An update has the `summary` that get_summary gives,
-    and all `events` since the previous update, oldest first. Call this whenever you have nothing left to do, and keep
-    calling it until a game_over event.
+    and all `events` since the previous update, oldest first. It has a `seat` when your team has changed. Call this
+    whenever you have nothing left to do, and keep calling it until a game_over event. If it times out, `problem` says
+    why you cannot play, if you cannot.
     """
 
     timeout_seconds: Annotated[
