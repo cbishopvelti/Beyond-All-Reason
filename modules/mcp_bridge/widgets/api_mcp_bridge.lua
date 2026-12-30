@@ -13,6 +13,7 @@ function widget:GetInfo()
 end
 
 local ClientNames = require("modules/mcp_bridge/client_names")
+local ClientWatch = require("modules/mcp_bridge/client_watch")
 local Codes = require("modules/mcp_bridge/codes")
 local GameSpeed = require("modules/mcp_bridge/game_speed")
 local Instructions = require("modules/mcp_bridge/instructions")
@@ -22,7 +23,7 @@ local Teams = require("modules/mcp_bridge/teams")
 
 local PROTOCOL = 2
 local DEFAULT_PORT = 51235
-local REFUSAL_CHECK_SECONDS = 1
+local CHECK_SECONDS = 1
 
 local NO_TEAM_FREE = 'No team is free for you. The "AI players" panel in the game shows a code for each team that is: '
 	.. "ask the player for it, and join again with it. They can also pick you there by name."
@@ -44,7 +45,9 @@ local chosenKeys = {} ---@type table<TeamID, string> the client that the player 
 -- The engine has an ID for the match only once it starts, and clients may connect before that.
 local matchID = string.format("%x-%x", os.time(), math.random(0, 0xFFFFFF))
 local version = 0
-local refusalTimer = 0
+local checkTimer = 0
+local watch = ClientWatch.new()
+local warnings = {} ---@type table<TeamID, McpWarning>
 
 ---@return string?
 local function getEngineMatchID()
@@ -84,6 +87,7 @@ end
 local function onSeatChanged(clientID, seat)
 	version = version + 1
 	local client = clients[clientID]
+	watch:onSeat(clientID)
 	if seat then
 		log(client.name .. " plays " .. getTeamName(seat.teamID))
 		local role = seat.teamID == ownTeamID and "helper" or "ai"
@@ -170,6 +174,9 @@ local function greet(clientID, hello)
 		name = ClientNames.MakeUnique(hello.name, isTaken),
 		isSettled = false,
 	}
+	if hello.reports_activity == true then
+		watch:add(clientID)
+	end
 	version = version + 1
 	send(clientID, {
 		type = "welcome",
@@ -231,6 +238,8 @@ local function onLine(clientID, line)
 		greet(clientID, message)
 	elseif message.type == "request" then
 		onRequest(clientID, message)
+	elseif message.type == "activity" then
+		watch:onActivity(clientID, message.active == true)
 	end
 end
 
@@ -239,6 +248,7 @@ local function onClose(clientID)
 	if client then
 		log(client.name .. " disconnected")
 		seats:remove(clientID)
+		watch:remove(clientID)
 		clients[clientID] = nil
 		version = version + 1
 	end
@@ -340,6 +350,7 @@ function bridge.GetTeams()
 			isOwn = teamID == ownTeamID,
 			clientID = seat and seat.clientID,
 			code = Codes.IsCode(chosenKey) and chosenKey or nil,
+			warning = warnings[teamID],
 		}
 	end
 	return teams
@@ -360,6 +371,23 @@ end
 function bridge.Assign(teamID, clientID)
 	if clientID == nil or clients[clientID] then
 		seats:assign(teamID, clientID)
+	end
+end
+
+---Looks for AIs that nobody plays, or whose LLM has stopped.
+local function updateWarnings()
+	for _, teamID in ipairs(playableTeamIDs) do
+		local warning
+		local _, _, isDead = Spring.GetTeamInfo(teamID, false)
+		if Teams.IsForMcp(teamID) and not isDead and not Spring.IsGameOver() then
+			local seat = seats:ofTeam(teamID)
+			warning = watch:check(teamID, seat and seat.clientID)
+		end
+		if warning ~= warnings[teamID] then
+			warnings[teamID] = warning
+			version = version + 1
+			log(getTeamName(teamID) .. (warning and (" is not being played: " .. warning) or " is being played"))
+		end
 	end
 end
 
@@ -408,15 +436,17 @@ function widget:Shutdown()
 end
 
 function widget:Update(deltaTime)
-	refusalTimer = refusalTimer + deltaTime
-	if refusalTimer >= REFUSAL_CHECK_SECONDS then
-		refusalTimer = 0
+	watch:advance(deltaTime, Spring.GetGameFrame() > 0)
+	checkTimer = checkTimer + deltaTime
+	if checkTimer >= CHECK_SECONDS then
+		checkTimer = 0
 		local refusal = getRefusal()
 		if refusal then
 			log("stopped: " .. refusal)
 			widgetHandler:RemoveWidget()
 			return
 		end
+		updateWarnings()
 	end
 	listener:update(deltaTime)
 end

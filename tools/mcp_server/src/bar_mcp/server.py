@@ -160,6 +160,7 @@ class BridgeServer(Server):
     async def _respond(self, game: Game, result: Awaitable[Any]) -> types.CallToolResult:
         """The result or its error, and with it the seat in that game if it is news."""
         self._calls_running += 1
+        game.begin_call()
         try:
             text, failed = to_text(await result), False
         except ValidationError as error:
@@ -169,6 +170,7 @@ class BridgeServer(Server):
             text, failed = str(error), True
         finally:
             self._calls_running -= 1
+            game.end_call()
             self._last_activity = time.monotonic()
         content: list[types.ContentBlock] = [types.TextContent(type="text", text=text)]
         if (news := game.inbox.take_seat()) is not None:
@@ -305,7 +307,7 @@ def main() -> None:
     server = (
         ChatServer(int(port))
         if arguments.chats
-        else BridgeServer(Game(int(port)), name=arguments.name, channel=arguments.channel)
+        else BridgeServer(Game(int(port), reports_activity=not arguments.channel), name=arguments.name, channel=arguments.channel)
     )
     asyncio.run(run(server))
 

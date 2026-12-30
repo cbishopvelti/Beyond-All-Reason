@@ -92,6 +92,12 @@ restart the MCP client then.
 A session is told as soon as it gets a team, and when you move it or remove it. It hears that while it waits in
 `wait_for_update`, or else with its next tool call.
 
+### When an AI does not play
+
+The "AI players" panel in the match plays a sound and shows a warning when no chat has joined for an AI over MCP, when the
+chat has not reacted since the match started, and when it has stopped for a minute and a half. It says what to write in
+the chat. A chat that has ended its turn stays connected, but only you can wake it.
+
 ### Several AIs at once
 
 Every session of Claude Code starts its own server, and plays one team. In Claude Desktop, every chat plays one. So for two LLMs, open two sessions, of the same

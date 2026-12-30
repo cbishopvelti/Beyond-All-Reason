@@ -1,8 +1,9 @@
 local SpecEnv = VFS.Include("spec/support/spec_env.lua")
 
 local MY_TEAM, ENEMY_TEAM, GAIA = 0, 1, 2
-local BUILDER, FACTORY, TANK, MEX, MOHO = 1, 2, 3, 4, 5
-local MOVE, FIGHT = 10, 16
+local BUILDER, FACTORY, TANK, MEX, MOHO, SOLAR, NANO, PLANE, CANNON, TURRET = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+local MOVE, FIGHT, ATTACK, RECLAIM = 10, 16, 20, 90
+local MAX_UNITS = 32000
 local KILLED, RECLAIMED, KILLED_BY_LUA = -5, -12, -6
 local HOME = { x = 100, z = 100 }
 
@@ -16,6 +17,9 @@ describe("MCP bridge groups", function()
 	local isBlocked ---@type boolean
 	local remembered ---@type McpMemory[]
 	local spots ---@type { isMetalMap: boolean, metal: McpSpot[] }
+	local features ---@type table<integer, { x: number, z: number, metal: number }>
+	local resources ---@type table<string, number[]> current, storage, pull and income
+	local isInSight ---@type fun(x: number, z: number): boolean
 
 	local function addUnit(unitID, def, x, z, team)
 		units[unitID] = { team = team or MY_TEAM, def = def, x = x, z = z, health = 1 }
@@ -66,24 +70,47 @@ describe("MCP bridge groups", function()
 		events, given, frame, isBlocked = {}, {}, 3000, false
 		units, remembered = {}, {}
 		spots = { isMetalMap = false, metal = {} }
+		features = {}
+		resources = { metal = { 100, 1000, 10, 10 }, energy = { 1000, 1000, 10, 10 } }
+		isInSight = function()
+			return false
+		end
 		local env
 		env = SpecEnv.new({
-			CMD = { MOVE = MOVE, FIGHT = FIGHT },
+			CMD = { MOVE = MOVE, FIGHT = FIGHT, ATTACK = ATTACK, AREA_ATTACK = 21, MANUALFIRE = 105, RECLAIM = RECLAIM },
 			Game = {
 				gameSpeed = 30,
 				mapSizeX = 4096,
 				mapSizeZ = 4096,
 				extractorRadius = 80,
+				maxUnits = MAX_UNITS,
 				envDamageTypes = { Killed = KILLED, Reclaimed = RECLAIMED, KilledByLua = KILLED_BY_LUA },
 			},
 			UnitDefs = {
-				[BUILDER] = { name = "armck", speed = 30, buildOptions = { MEX } },
+				[BUILDER] = { name = "armck", speed = 30, buildOptions = { MEX, SOLAR, NANO }, canReclaim = true },
 				[FACTORY] = { name = "armlab", isFactory = true, buildOptions = { TANK } },
 				[TANK] = { name = "armstump", speed = 60, maxWeaponRange = 350 },
 				[MEX] = { name = "armmex", extractsMetal = 0.001 },
 				[MOHO] = { name = "armmoho", extractsMetal = 0.004 },
+				[SOLAR] = { name = "armsolar", energyMake = 0, energyUpkeep = -20, buildSpeed = 0 },
+				[NANO] = {
+					name = "armnanotc",
+					energyMake = 0,
+					energyUpkeep = 0,
+					windGenerator = 0,
+					tidalGenerator = 0,
+					buildSpeed = 200,
+				},
+				[PLANE] = { name = "armpeep", speed = 300, canFly = true },
+				[CANNON] = { name = "cortoast", maxWeaponRange = 1300 },
+				[TURRET] = { name = "corllt", maxWeaponRange = 430 },
 			},
-			UnitDefNames = { armmex = { id = MEX }, armstump = { id = TANK } },
+			UnitDefNames = {
+				armmex = { id = MEX },
+				armstump = { id = TANK },
+				armsolar = { id = SOLAR },
+				armnanotc = { id = NANO },
+			},
 			Script = {
 				LuaUI = {
 					McpGetSpots = function()
@@ -101,6 +128,14 @@ describe("MCP bridge groups", function()
 					GetUnseen = function()
 						return remembered
 					end,
+					GetAll = function()
+						return remembered
+					end,
+					Get = function(_, unitID)
+						return table.filterArray(remembered, function(memory)
+							return memory.unitID == unitID
+						end)[1]
+					end,
 				},
 				["modules/mcp_bridge/order_names.lua"] = {
 					GetCurrent = function(unitID)
@@ -112,6 +147,9 @@ describe("MCP bridge groups", function()
 				["modules/mcp_bridge/unit_kinds.lua"] = {
 					GetKind = function(unitDefID)
 						return ({ "builder", "factory", "combat", "economy", "economy" })[unitDefID]
+					end,
+					GetSurfaceRange = function(unitDef)
+						return unitDef.maxWeaponRange or 0
 					end,
 				},
 			},
@@ -149,6 +187,33 @@ describe("MCP bridge groups", function()
 				GetUnitCommands = function(unitID)
 					return { units[unitID].order }
 				end,
+				GetUnitCurrentCommand = function(unitID)
+					return units[unitID].order and units[unitID].order.id
+				end,
+				GetTeamResources = function(_, resource)
+					return unpack(resources[resource])
+				end,
+				IsPosInLos = function(x, _, z)
+					return isInSight(x, z)
+				end,
+				GetFeaturesInCylinder = function(x, z, radius)
+					local found = {}
+					for featureID, feature in pairs(features) do
+						if math.distance2dSquared(x, z, feature.x, feature.z) <= radius * radius then
+							found[#found + 1] = featureID
+						end
+					end
+					return found
+				end,
+				GetFeatureResources = function(featureID)
+					return features[featureID].metal
+				end,
+				GetFeaturePosition = function(featureID)
+					return features[featureID].x, 0, features[featureID].z
+				end,
+				ValidFeatureID = function(featureID)
+					return features[featureID] ~= nil
+				end,
 				GetUnitsInCylinder = function(x, z, radius, teamID)
 					local found = {}
 					for unitID, unit in pairs(units) do
@@ -174,7 +239,9 @@ describe("MCP bridge groups", function()
 					local order = OrderMessage.Decode(message)
 					given[#given + 1] = order
 					for _, unitID in ipairs(order.unitIDs) do
-						units[unitID].order = { id = order.commandID, params = order.params }
+						if order.options[1] ~= "shift" then
+							units[unitID].order = { id = order.commandID, params = order.params, options = {} }
+						end
 					end
 				end,
 			},
@@ -317,7 +384,7 @@ describe("MCP bridge groups", function()
 		it("leaves alone a unit that got a direct order, until it is hurt anew", function()
 			units[12].health = 0.1
 			tick()
-			groups:onDirectOrder({ 12 })
+			groups:onDirectOrder({ 12 }, false)
 			units[12].order = nil
 			assert.same({}, tick(20))
 			units[12].health = 0.9
@@ -405,7 +472,7 @@ describe("MCP bridge groups", function()
 		it("no longer counts on a unit that got a direct order, until it is added again", function()
 			set({ group = "army", add = { 11, 12, 13 }, attack_when_gathered = attack })
 			tick()
-			groups:onDirectOrder({ 13 })
+			groups:onDirectOrder({ 13 }, false)
 			units[13].order = nil
 			arrive()
 			assert.same({}, tick(20))
@@ -674,7 +741,7 @@ describe("MCP bridge groups", function()
 		end)
 
 		it("leaves alone a unit that got a direct order", function()
-			groups:onDirectOrder({ 11 })
+			groups:onDirectOrder({ 11 }, false)
 			addUnit(21, TANK, 1500, 1000, ENEMY_TEAM)
 			assert.same({ 12 }, tick()[1].unitIDs)
 		end)
@@ -684,6 +751,278 @@ describe("MCP bridge groups", function()
 			assert.is_nil(groups:set({ group = "guard", attack_when_gathered = attack }))
 			set({ group = "guard", attack_when_gathered = attack, cancel = { "defend" } })
 			assert.is_nil(groups:list({}).groups[1].standing_orders.defend)
+		end)
+
+		it("goes to the help of builders within its reach, the nearest group first", function()
+			set({ group = "guard", defend = { x = 1000, z = 1000, radius = 900, help_radius = 3000 } })
+			addUnit(13, TANK, 2500, 2500)
+			set({ group = "near", add = { 13 }, defend = { x = 2500, z = 2500, radius = 100, help_radius = 3000 } })
+			addUnit(41, BUILDER, 3000, 2500)
+			tick()
+			groups:onHit(41)
+			units[41] = nil
+			local orders = tick()
+			assert.equal(1, #orders)
+			assert.same({ 13 }, orders[1].unitIDs)
+			assert.equal(FIGHT, orders[1].commandID)
+			assert.same({ 3000, 0, 2500 }, orders[1].params)
+			assert.same({}, tick(30))
+			arrive()
+			assert.same({ 2500, 0, 2500 }, tick(8)[1].params)
+		end)
+
+		it("does not go for tanks, for builders far off, or without being told to", function()
+			addUnit(41, BUILDER, 3000, 1000)
+			groups:onHit(41)
+			assert.same({}, tick())
+			set({ group = "guard", defend = { x = 1000, z = 1000, radius = 900, help_radius = 1500 } })
+			tick(12)
+			groups:onHit(41)
+			units[12].x = 1100
+			groups:onHit(12)
+			assert.same({}, tick())
+		end)
+	end)
+
+	describe("scout", function()
+		before_each(function()
+			addUnit(11, PLANE, 100, 100)
+			set({ group = "eyes", add = { 11 }, scout = { x = 1000, z = 1000, radius = 800, every = 60 } })
+		end)
+
+		it("visits each place that was not in sight for a while, and comes home", function()
+			local visited = {}
+			isInSight = function(x, z)
+				return units[11].x == x and units[11].z == z
+			end
+			for _ = 1, 5 do
+				local order = tick()[1]
+				visited[#visited + 1] = order.params[1] .. ":" .. order.params[3]
+				arrive()
+			end
+			table.sort(visited)
+			assert.same({ "100:100", "1500:1500", "1500:500", "500:1500", "500:500" }, table.getUniqueArray(visited))
+			assert.same({}, tick(20))
+			assert.is_true(groups:isStandingBy(11))
+			assert.equal(1, #tick(60))
+		end)
+
+		it("keeps away for a while from where a scout was lost", function()
+			addUnit(12, PLANE, 100, 100)
+			local target = tick()[1].params
+			groups:onDestroyed(11, KILLED)
+			units[11] = nil
+			set({ group = "eyes", add = { 12 } })
+			assert.are_not.same(target, tick()[1].params)
+		end)
+
+		it("takes the whole map when no area is given, and refuses half an area", function()
+			set({ group = "eyes", scout = {} })
+			assert.equal(16, groups:list({}).groups[1].standing_orders.scout.places)
+			assert.is_nil(groups:set({ group = "eyes", scout = { x = 5 } }))
+			assert.is_nil(groups:set({ group = "eyes", scout = { every = 1 } }))
+			assert.is_nil(groups:set({ group = "eyes", defend = { x = 5, z = 5, radius = 5 } }))
+		end)
+	end)
+
+	describe("avoid guns", function()
+		before_each(function()
+			addUnit(11, TANK, 100, 2000)
+			remembered = { { unitID = 21, defID = CANNON, x = 2000, z = 2000 } }
+			set({ group = "army", add = { 11 }, avoid_guns = {} })
+			tick()
+		end)
+
+		local function drive(id, x, targetX)
+			units[11].x = x
+			units[11].order = { id = id, params = { targetX, 0, 2000 }, options = {} }
+		end
+
+		it("stops a unit that is about to come within reach, where it last was safe", function()
+			drive(MOVE, 500, 4000)
+			assert.same({}, tick())
+			drive(MOVE, 560, 4000)
+			local orders = tick()
+			assert.same({ 500, 0, 2000 }, orders[1].params)
+			assert.same({ "standing_order_fired:avoid_guns" }, eventNames())
+			assert.equal(1, groups:list({}).groups[1].standing_orders.avoid_guns.held)
+			arrive()
+			assert.same({}, tick(20))
+			remembered = {}
+			tick()
+			assert.equal(0, groups:list({}).groups[1].standing_orders.avoid_guns.held)
+		end)
+
+		it("stops a fight that leads past the gun, but not one that leads to it", function()
+			drive(FIGHT, 560, 4000)
+			assert.equal(MOVE, tick()[1].commandID)
+			groups:onDirectOrder({ 11 }, false)
+			drive(FIGHT, 600, 1900)
+			assert.same({}, tick(5))
+			units[11].order = { id = ATTACK, params = { 21 }, options = { internal = true } }
+			units[21] = { team = ENEMY_TEAM, def = CANNON, x = 2000, z = 2000, health = 1 }
+			assert.equal(1, #tick())
+		end)
+
+		it("does not send a unit back to where it was held", function()
+			set({ group = "army", attack_when_gathered = { count = 2, x = 1500, z = 2000, target_x = 1, target_z = 1 } })
+			tick()
+			units[11].x = 560
+			assert.equal(1, #tick(2))
+			arrive()
+			assert.same({}, tick(30))
+		end)
+
+		it("ignores light turrets, aircraft, and units that a person ordered", function()
+			drive(MOVE, 560, 4000)
+			groups:onDirectOrder({ 11 }, true)
+			assert.same({}, tick(5))
+			units[11].order = nil
+			assert.same({}, tick(5))
+			groups:onDirectOrder({ 11 }, false)
+			assert.equal(1, #tick(3))
+			remembered[1].defID = TURRET
+			units[11].x = 1900
+			assert.same({}, tick(5))
+			remembered[1].defID = CANNON
+			units[11].def = PLANE
+			assert.same({}, tick(5))
+		end)
+	end)
+
+	describe("balance economy", function()
+		before_each(function()
+			addUnit(11, BUILDER, 100, 100)
+			addUnit(12, BUILDER, 200, 100)
+			set({
+				group = "crew",
+				add = { 11, 12 },
+				balance_economy = {
+					x = 500,
+					z = 500,
+					radius = 300,
+					power = "armsolar",
+					build_power = "armnanotc",
+					limit = 2,
+				},
+			})
+		end)
+
+		local function getState()
+			return groups:list({}).groups[1].standing_orders.balance_economy
+		end
+
+		local function finishBuilding(unitID, def)
+			addUnit(unitID, def, 500, 500)
+			units[11].order, units[12].order = nil, nil
+		end
+
+		it("has all free builders put up one power plant before energy runs out", function()
+			assert.same({}, tick(5))
+			resources.energy = { 200, 1000, 30, 20 }
+			local orders = tick()
+			assert.equal(2, #orders)
+			assert.equal(-SOLAR, orders[1].commandID)
+			assert.same(orders[1].params, orders[2].params)
+			assert.same({ "standing_order_fired:balance_economy" }, eventNames())
+			assert.equal("armsolar", getState().building)
+			finishBuilding(41, SOLAR)
+			assert.same({}, tick(9))
+			assert.equal(1, getState().built)
+			assert.equal(-SOLAR, tick(2)[1].commandID)
+		end)
+
+		it("adds build power when metal piles up, unless energy is short", function()
+			resources.metal = { 700, 1000, 5, 10 }
+			resources.energy = { 0, 1000, 30, 20 }
+			assert.equal(-SOLAR, tick()[1].commandID)
+			finishBuilding(41, SOLAR)
+			resources.energy = { 0, 1000, 20, 20 }
+			assert.equal(-NANO, tick(11)[1].commandID)
+		end)
+
+		it("ends at the limit", function()
+			resources.energy = { 0, 1000, 30, 20 }
+			tick()
+			finishBuilding(41, SOLAR)
+			tick(11)
+			units[41] = nil
+			tick(1)
+			finishBuilding(42, SOLAR)
+			tick()
+			assert.is_nil(getState())
+			assert.equal("standing_order_ended:balance_economy", eventNames()[3])
+			assert.is_false(groups:isStandingBy(11))
+		end)
+
+		it("has another builder go on when the first is lost", function()
+			resources.energy = { 0, 1000, 30, 20 }
+			units[12].order = { id = MOVE, params = { 9, 0, 9 }, options = {} }
+			assert.same({ 11 }, tick()[1].unitIDs)
+			units[11], units[12].order = nil, nil
+			local orders = tick(5)
+			assert.same({ 12 }, orders[#orders].unitIDs)
+		end)
+
+		it("refuses names that do not fit", function()
+			for _, params in ipairs({
+				{},
+				{ power = "armnanotc" },
+				{ build_power = "armsolar" },
+				{ power = "armstump" },
+			}) do
+				params.x, params.z, params.radius = 500, 500, 300
+				assert.is_nil(groups:set({ group = "crew", balance_economy = params }))
+			end
+		end)
+	end)
+
+	describe("reclaim", function()
+		before_each(function()
+			addUnit(11, BUILDER, 100, 100)
+			addUnit(12, TANK, 100, 100)
+			features = {
+				[1] = { x = 400, z = 100, metal = 50 },
+				[2] = { x = 200, z = 100, metal = 50 },
+				[3] = { x = 300, z = 100, metal = 0 },
+				[4] = { x = 3000, z = 100, metal = 50 },
+			}
+			set({ group = "crew", add = { 11, 12 }, reclaim = { x = 100, z = 100, radius = 1000 } })
+		end)
+
+		local function getTargets(orders)
+			return table.map(orders, function(order)
+				return order.params[1] - MAX_UNITS
+			end)
+		end
+
+		it("sends free builders to the wrecks in the area, nearest first, and waits for more", function()
+			assert.same({ 2, 1 }, getTargets(tick()))
+			assert.same({}, tick(10))
+			features = {}
+			units[11].order = nil
+			assert.same({}, tick(5))
+			assert.is_true(groups:isStandingBy(11))
+			features = { [5] = { x = 100, z = 100, metal = 5 } }
+			assert.same({ 5 }, getTargets(tick()))
+		end)
+
+		it("tries again later what nobody got to", function()
+			tick(4)
+			units[11].order = nil
+			assert.same({}, tick(50))
+			assert.same({ 2, 1 }, getTargets(tick(15)))
+		end)
+
+		it("holds off while enemies are near, or metal would be lost", function()
+			addUnit(21, TANK, 250, 100, ENEMY_TEAM)
+			assert.same({}, tick(3))
+			units[21] = nil
+			resources.metal[1] = 990
+			assert.same({}, tick(20))
+			assert.is_string(groups:list({}).groups[1].standing_orders.reclaim.waiting_for)
+			resources.metal[1] = 500
+			assert.equal(2, #tick())
 		end)
 	end)
 end)

@@ -173,13 +173,16 @@ class Inbox:
 class Game:
     """Keeps a connection to the game, and sends it requests."""
 
-    def __init__(self, port: int = DEFAULT_PORT, *, client_key: str | None = None, own_team: bool = False) -> None:
+    def __init__(self, port: int = DEFAULT_PORT, *, client_key: str | None = None, own_team: bool = False, reports_activity: bool = True) -> None:
         self.port = port
         # Lets the player pick this session in the lobby, and the match recognise it.
         self.client_key = client_key or secrets.token_hex(8)
         self.own_team = own_team
         self.tally = Tally()  # of this match
         self._tallied_game: Any = None
+        # Whether the game may take a long time without calls as a sign that the LLM has stopped.
+        self.reports_activity = reports_activity
+        self._calls_running = 0
         self.inbox = Inbox()
         self._problem: str | None = NO_GAME
         self._writer: asyncio.StreamWriter | None = None
@@ -230,6 +233,21 @@ class Game:
         if self._writer is not None:
             self._writer.close()
 
+    def begin_call(self) -> None:
+        """The LLM calls a tool. The game shows the player when an LLM has stopped doing so."""
+        self._calls_running += 1
+        if self._calls_running == 1:
+            self._report_activity()
+
+    def end_call(self) -> None:
+        self._calls_running -= 1
+        if self._calls_running == 0:
+            self._report_activity()
+
+    def _report_activity(self) -> None:
+        if self._writer is not None and self.reports_activity:
+            self._writer.write(encode({"type": "activity", "active": self._calls_running > 0}))
+
     async def request(self, method: str, params: dict[str, Any]) -> Any:
         if self._writer is None or self.problem is not None:
             raise GameError(self.problem or NO_GAME)
@@ -255,6 +273,8 @@ class Game:
         reader, writer = await asyncio.open_connection(HOST, self.port, limit=MAX_LINE)
         try:
             hello = {"type": "hello", "protocol": PROTOCOL, "name": name, "client_key": self.client_key}
+            if self.reports_activity:
+                hello["reports_activity"] = True
             if self.own_team:
                 hello["own_team"] = True
             if self._previous is not None:
@@ -276,6 +296,8 @@ class Game:
             self._welcome = answer
             self._problem = None
             self._writer = writer
+            if self._calls_running:
+                self._report_activity()
             logger.info("Connected to %s on %s", answer.get("game"), answer.get("map"))
             try:
                 await self._read(reader)

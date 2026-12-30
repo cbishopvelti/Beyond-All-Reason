@@ -1,7 +1,8 @@
 local SpecEnv = VFS.Include("spec/support/spec_env.lua")
 
 local HUMAN_TEAM, RED, BLUE, GAIA = 0, 1, 2, 3
-local BUILDER, TANK, TURRET, FACTORY = 1, 2, 3, 4
+local BUILDER, TANK, TURRET, FACTORY, SILO = 1, 2, 3, 4, 5
+local NUKE = 7
 local FIRE_STATE = 45
 local DEATHS = { Reclaimed = -11, ConstructionDecay = -12, FactoryCancel = -13, KilledByLua = -14, SelfD = -15 }
 
@@ -18,16 +19,23 @@ describe("MCP Bridge gadget", function()
 	local frame ---@type integer
 	local players ---@type table<integer, { spectator: boolean, team: integer }>
 	local env ---@type table
+	local syncActions ---@type table<string, function>
+	local stockpileTargets ---@type table[]
+	local toUnsynced ---@type table[]
 	local registered ---@type integer? which commands UnitCommand hears of
 
 	local function start(isSynced)
-		gadget, callins = {}, {}
+		gadget, callins, syncActions, stockpileTargets, toUnsynced = {}, {}, {}, {}, {}
 		env = SpecEnv.new({
 			gadget = gadget,
 			gadgetHandler = {
 				IsSyncedCode = function()
 					return isSynced
 				end,
+				AddSyncAction = function(_, name, action)
+					syncActions[name] = action
+				end,
+				RegisterProjectile = function() end,
 				RegisterUnitCommand = function(_, commandID)
 					registered = commandID
 				end,
@@ -61,12 +69,38 @@ describe("MCP Bridge gadget", function()
 					end,
 				}),
 			},
-			CMD = { WAIT = 5, ANY = 0xF00D },
+			CMD = {
+				WAIT = 5,
+				STOCKPILE = 100,
+				ANY = 0xF00D,
+				FIGHT = 16,
+				ATTACK = 20,
+				AREA_ATTACK = 21,
+				MANUALFIRE = 105,
+			},
+			GG = {
+				SetStockpileTarget = function(...)
+					stockpileTargets[#stockpileTargets + 1] = { ... }
+				end,
+			},
+			SendToUnsynced = function(...)
+				toUnsynced[#toUnsynced + 1] = { ... }
+			end,
+			WeaponDefs = {
+				[NUKE] = {
+					stockpile = true,
+					stockpileTime = 3600,
+					manualFire = true,
+					targetable = 1,
+					customParams = { stockpilelimit = 10 },
+				},
+			},
 			Game = { gameSpeed = 30, squareSize = 8, envDamageTypes = DEATHS, mapSizeX = 100, mapSizeZ = 100 },
 			UnitDefs = {
 				[BUILDER] = { name = "armck" },
 				[TANK] = { name = "armstump", speed = 80 },
 				[TURRET] = { name = "armllt", speed = 0 },
+				[SILO] = { name = "armsilo", speed = 0, weapons = { { weaponDef = NUKE } } },
 				[FACTORY] = { name = "armvp", isFactory = true, xsize = 12, zsize = 12 },
 			},
 			includes = {
@@ -172,6 +206,21 @@ describe("MCP Bridge gadget", function()
 				end,
 				IsPosInLos = function()
 					return false
+				end,
+				IsPosInAirLos = function(x, _, _, allyTeamID)
+					return x == 500 and allyTeamID == BLUE + 10
+				end,
+				GetGroundHeight = function()
+					return 100
+				end,
+				GetUnitStockpile = function()
+					return 2, 8, 0.5
+				end,
+				GetProjectileTarget = function()
+					return 103, { 500, 100, 600 }
+				end,
+				GetProjectilePosition = function()
+					return 500, 2000, 400
 				end,
 				GetFactoryCommands = function(unitID)
 					return units[unitID].factoryQueue
@@ -309,6 +358,80 @@ describe("MCP Bridge gadget", function()
 			frame = frame + 70 * 30
 			gadget:UnitFinished(12, TANK, RED)
 			assert.same({ "unit_finished" }, eventsByClient()[51])
+		end)
+
+		describe("with a missile silo", function()
+			before_each(function()
+				units[13] = { team = RED, def = SILO, seenBy = {} }
+				start(false)
+				gadget:Update()
+			end)
+
+			---@return table[] events of the missiles that the client got, without their time
+			local function missileEvents(clientID)
+				for second = 1, 50 do
+					gadget:GameFrame(frame + second * 30)
+				end
+				local events = {}
+				for _, delivery in ipairs(delivered) do
+					for _, event in ipairs(delivery.clientID == clientID and delivery.message.events or {}) do
+						event.frame, event.time = nil, nil
+						if event.event:find("missile") or event.event:find("nuke") then
+							events[#events + 1] = event
+						end
+					end
+				end
+				return events
+			end
+
+			local function fly(height)
+				syncActions.mcpMissileLaunched(nil, 900, 13, SILO, RED, 500, 600)
+				units[21].seenBy[RED] = true
+				gadget:UnitDestroyed(21, TANK, BLUE, 13, SILO, RED, NUKE)
+				syncActions.mcpMissileEnded(nil, 900, 500, height, 600)
+			end
+
+			it("tells when a missile is ready, but not when one leaves", function()
+				gadget:StockpileChanged(13, SILO, RED, 1, 1, 2)
+				gadget:StockpileChanged(13, SILO, RED, 1, 2, 1)
+				gadget:StockpileChanged(12, TANK, RED, 1, 0, 1)
+				assert.same(
+					{ { event = "missile_ready", unit_id = 13, name = "armsilo", ready = 2 } },
+					missileEvents(51)
+				)
+			end)
+
+			it("follows a missile until it lands, with what the team saw it destroy", function()
+				fly(110)
+				assert.same({
+					{
+						event = "missile_launched",
+						unit_id = 13,
+						name = "armsilo",
+						target_x = 500,
+						target_z = 600,
+						ready = 2,
+					},
+					{
+						event = "missile_result",
+						result = "landed",
+						unit_id = 13,
+						name = "armsilo",
+						x = 500,
+						z = 600,
+						destroyed = { armstump = 1 },
+					},
+				}, missileEvents(51))
+			end)
+
+			it("says that a missile was stopped in the air, and warns the enemy of it without a place", function()
+				fly(2000)
+				assert.equal("intercepted", missileEvents(51)[2].result)
+				local enemyEvents = missileEvents(52)
+				assert.same({ event = "enemy_nuke_launched", count = 1 }, enemyEvents[1])
+				assert.equal("enemy_nuke_result", enemyEvents[2].event)
+				assert.equal("intercepted", enemyEvents[2].result)
+			end)
 		end)
 
 		it("reports an enemy that comes back into sight only after a while, and a building only once", function()
@@ -485,6 +608,24 @@ describe("MCP Bridge gadget", function()
 			units[14] = { team = RED, def = BUILDER, seenBy = {}, factoryQueue = {} }
 			assert.same({ { 12, 14 }, 5, {}, {} }, send(0, "mcp_order|1|5||11,12,13,14|1"))
 			assert.same({ { 11, 13 }, 5, {}, {} }, send(0, "mcp_order|1|5||11,12,13,14|0"))
+		end)
+
+		it("sets how many missiles a silo keeps, only for the team's own", function()
+			units[13] = { team = RED, def = SILO, seenBy = {} }
+			gadget:RecvLuaMsg("mcp_order|1|100||13,21|3", 0)
+			assert.same({ { 13, 3 } }, stockpileTargets)
+			assert.same({}, given)
+		end)
+
+		it("reports the flight of a missile", function()
+			units[13] = { team = RED, def = SILO, seenBy = {} }
+			gadget:ProjectileCreated(900, 13, NUKE)
+			gadget:ProjectileCreated(901, 13, NUKE + 1)
+			gadget:ProjectileDestroyed(900, 13, NUKE)
+			assert.same({
+				{ "mcpMissileLaunched", 900, 13, SILO, RED, 500, 600 },
+				{ "mcpMissileEnded", 900, 500, 2000, 400 },
+			}, toUnsynced)
 		end)
 
 		it("takes orders only from the player who runs the team, in a game without other players", function()

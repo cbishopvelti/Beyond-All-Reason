@@ -28,14 +28,7 @@ function Attack.read(params)
 	}
 end
 
-function Attack.start(troops)
-	for _, member in ipairs(troops.members) do
-		member.isReleased = false
-		if not member.retreat then
-			member.sentFrame = nil
-		end
-	end
-end
+Attack.start = Troops.CallTogether
 
 ---@param troops McpTroops
 ---@param order table
@@ -43,12 +36,10 @@ end
 ---@return McpGroupMember[] coming
 local function sortByArrival(troops, order)
 	local gathered, coming = {}, {}
-	for _, member in ipairs(troops.members) do
-		if not member.isReleased and not member.retreat and Troops.GetType(member.unitID).isMobile then
-			local hasArrived = Troops.GetDistance(member.unitID, order.x, order.z) <= order.radius
-			local list = hasArrived and gathered or coming
-			list[#list + 1] = member
-		end
+	for _, member in ipairs(Troops.GetReady(troops)) do
+		local hasArrived = Troops.GetDistance(member.unitID, order.x, order.z) <= order.radius
+		local list = hasArrived and gathered or coming
+		list[#list + 1] = member
 	end
 	return gathered, coming
 end

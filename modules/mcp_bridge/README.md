@@ -26,6 +26,7 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 | `listener.lua` | The TCP listener, for the widget and the lobby add-on |
 | `client_setup.lua` | The settings for MCP clients that the panel and the lobby add-on show |
 | `client_names.lua` | Names for clients, for both too |
+| `client_watch.lua` | Notices the AIs that nobody plays, or whose LLM has stopped |
 | `seats.lua` | Which client plays which team |
 | `teams.lua` | Which teams may be played, their names and factions |
 | `gadgets/api_mcp_bridge.lua` | The gadget: runs methods as a team, records events, gives checked orders in synced code |
@@ -42,6 +43,8 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 | `build_places.lua` | Finds the nearest legal place for a building |
 | `build_sites.lua` | Where buildings are queued, so that new ones do not cancel them |
 | `enemy_memory.lua` | The enemy buildings that a team saw and cannot see now |
+| `missiles.lua` | The units that build and keep missiles, and the anti-nukes that cover a place |
+| `missile_flights.lua` | Follows each missile from its launch to where it ends, for the events |
 | `codes.lua` | The codes with which clients join |
 | `instructions.lua` | What each client is for, as the player wrote it |
 | `areas.lua` | Gathers units and features into areas |
@@ -91,9 +94,14 @@ For the panel. It exists while the widget runs.
 | --- | --- |
 | `GetVersion()` | A number that changes whenever any result below would |
 | `GetStatus()` | `{ listening = boolean, port = integer, problem = string? }` |
-| `GetTeams()` | A list by team ID: `teamID`, `name`, `isOwn` (boolean), `clientID` (nil while nobody plays it), `code` (nil if the lobby gave none) |
+| `GetTeams()` | A list by team ID: `teamID`, `name`, `isOwn` (boolean), `clientID` (nil while nobody plays it), `code` (nil if the lobby gave none), `warning` (nil while all is well) |
 | `GetClients()` | A list by client ID: `clientID` (integer), `name` (unique, such as `claude-code 2`), `teamID` (nil while waiting) |
 | `Assign(teamID, clientID)` | Gives the team to the client, taking each from its present partner. With nil for `clientID`, frees the team |
+
+A `warning` says why an AI over MCP is not being played, for the panel to show: `missing` when it has had no client for 20
+seconds of the match, `silent` when the LLM of its client has made no call for 30 seconds since the start or since it got the
+team, and `quiet` when it made none for 90 seconds later on. The seconds are real ones. An Inactive AI and the player's own
+team get none, because they need no LLM.
 
 ## Protocol, version 2
 
@@ -107,14 +115,14 @@ The server speaks first. The widget answers `welcome`, or `rejected` and closes.
 `hello` closes the connection, which also keeps web pages out: a browser can reach the port, but begins with HTTP.
 
 ```json
-{"type":"hello","protocol":2,"name":"claude-code","client_key":"9f3a","previous":{"game_id":"ab12","team_id":1}}
+{"type":"hello","protocol":2,"name":"claude-code","client_key":"9f3a","reports_activity":true,"previous":{"game_id":"ab12","team_id":1}}
 {"type":"welcome","protocol":2,"game_id":"ab12","game":"Beyond All Reason","map":"Supreme Isthmus v2.1"}
 {"type":"rejected","reason":"this game speaks protocol 2, not 1"}
 ```
 
 `name` is what the player sees in the lobby and the panel. `client_key` is letters and digits that stay the same while the
 server runs, by which the match knows the client chosen in the lobby, or the code that the client joined with. `own_team` is `true` for a
-client that is to help the player, and else left out. `previous` is the last seat the server had, left out when it had none.
+client that is to help the player, and else left out. `reports_activity` is `true` for a server that sends `activity`. `previous` is the last seat the server had, left out when it had none.
 
 ### Seats, widget to server
 
@@ -143,6 +151,16 @@ request sent before it may still arrive after it.
 ```
 
 `id` is an integer the server picks. Answers may come in another order. Without a team, every request fails.
+
+### Activity, server to widget
+
+```json
+{"type":"activity","active":true}
+```
+
+`active` is `true` when the LLM calls a tool, `wait_for_update` included, and `false` when no call is running any more. The
+connection says nothing of that, because it lasts as long as the server does. A server that pushes updates over the
+channel sends none, because its LLM makes calls only when it has something to do.
 
 ### Updates, widget to server
 
@@ -175,6 +193,11 @@ the same area merge until they are sent, and `count` says how many there were.
 | `standing_order_fired` | `group`, `order` (its kind), `count`, `names`, `x`, `z`: units that a standing order set in motion, such as those that retreat or buildings to be replaced |
 | `standing_order_ended` | `group`, `order`, `reason` |
 | `group_empty` | `group`: its last unit is gone, and no factory feeds it. Its standing orders stay |
+| `missile_ready` | `unit_id`, `name`, `ready` (count): a unit has built a missile that is launched by order |
+| `missile_launched` | `unit_id`, `name`, `target_x`, `target_z`, `ready` (those left) |
+| `missile_result` | `unit_id`, `name`, `result` (`landed` or `intercepted`), `x`, `z` where it ended, `destroyed` (`{name: count}`, what the team saw it destroy) |
+| `enemy_nuke_launched` | `count`. No place, as the game tells the player only of the launch. Goes around `min_gap_seconds`, like `missile_result` |
+| `enemy_nuke_result` | `result`, `x`, `z`, `destroyed`: only when the team saw where it ended |
 
 `attackers` lists up to 10 enemies that did it, each with `unit_id`, `name`, `x` and `z`, and is left out when there are
 none. It names only those that the team sees at that moment, or remembers as buildings; `unknown_attacker` is `true` when
@@ -183,7 +206,7 @@ there were others.
 The server shortens updates for the LLM: see its [README](../../tools/mcp_server/README.md#updates).
 
 Defaults: `interval_seconds` 60, `min_gap_seconds` 20, `wake_on` `game_start`, `game_over`, `under_attack`,
-`unit_idle`, `unit_destroyed`, `factory_blocked`, `standing_order_ended`, `group_empty`. An `under_attack` that hit only unarmed buildings and economy wakes from
+`unit_idle`, `unit_destroyed`, `factory_blocked`, `standing_order_ended`, `group_empty`, and the missile and nuke events. An `under_attack` that hit only unarmed buildings and economy wakes from
 its third hit on.
 
 ## Methods
@@ -201,15 +224,15 @@ turrets find their own work, so they are never reported idle.
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `get_summary` | | `frame`, `time`, `paused`, `speed`, `started`, `over`, `team_id`, `faction`, `metal` and `energy` (each `current`, `storage`, `income`, `expense`, `pull`), `own_units` (`{name: count}`), `under_construction` (count), `idle_builders` and `idle_factories` (unit ID lists), `visible_enemies` (`{name: count}`, with radar contacts under `unknown`), `remembered_enemies` (`{name: count}`, buildings seen earlier and not visible now), `wind` |
+| `get_summary` | | `frame`, `time`, `paused`, `speed`, `started`, `over`, `team_id`, `faction`, `metal` and `energy` (each `current`, `storage`, `income`, `expense`, `pull`), `own_units` (`{name: count}`), `under_construction` (count), `idle_builders` and `idle_factories` (unit ID lists), `visible_enemies` (`{name: count}`, with radar contacts under `unknown`), `remembered_enemies` (`{name: count}`, buildings seen earlier and not visible now), `wind`, `missiles` (`{name: count}` of those ready in the team's launchers and anti-nukes, absent without any) |
 | `get_guide` | | `win_condition` of this match, `guide` (text), `siege_ranges` (the team's own) and `enemy_defence_ranges` (each `{name: range}`, absent while the faction is unknown) |
 | `get_map` | | `name`, `width`, `height`, `min_ground`, `max_ground`, `water` (boolean), `wind_min`, `wind_max`, `tidal`, `start_position` (`x`, `z`), `metal_map` (true where metal is everywhere, and `metal_spots` is empty), `metal_spots` and `geo_spots` (each `[x, z]` pairs under `free`, `own`, `ally` or `enemy`, by who holds the spot; an empty one is absent) |
 | `get_overview` | | `cell` (elmos), `terrain` and `enemies`, as [below](#the-overview) |
 | `get_path` | `unit_id` (own), `x`, `z` | `reachable`, `length` (elmos), `seconds` at full speed, `waypoints` (up to 6 `[x, z]`, the last where the path ends, which is short of `x`, `z` when that is not reachable), `guns` (`{name: count}` of the known enemy buildings whose range the path enters). Only `reachable` when no path was found. Aircraft fly straight, and get no `guns` |
 | `list_teams` | | `teams`: `team_id`, `ally_team_id`, `relation` (`self`, `ally`, `enemy`), `faction`, `is_ai`, `dead`, `name` |
 | `list_units` | `scope` (`own`, `ally`, `enemy`; default `own`), `kind` (`builder`, `factory`, `combat`, `building`, `economy`), `name`, `x`, `z`, `radius`, `detail` (`areas`, `ids`, `units`; default `areas`), `limit` (of areas or units; default 100, max 500) | `areas` or `units`, as [below](#lists-of-units); `total` (units), `truncated` |
-| `get_unit` | `unit_id` | A row of `units` plus `title`, `max_health`, `orders` (`command`, target or position), `build_options` (names), `fire_state`, `move_state`, `repeat`, as far as the team may see |
-| `get_unit_type` | `name` | `name`, `title`, `description`, `metal_cost`, `energy_cost`, `build_time`, `health`, `speed`, `sight`, `radar`, `build_power`, `build_range`, `metal_make`, `energy_make`, `max_range`, `dps` (without D-guns and paralyzers), `targets_air` (boolean), `kind`, `tech_level`, `footprint` (`x`, `z`), `build_options` |
+| `get_unit` | `unit_id` | A row of `units` plus `title`, `max_health`, `orders` (`command`, target or position), `build_options` (names), `fire_state`, `move_state`, `repeat`, `missiles`, as far as the team may see |
+| `get_unit_type` | `name` | `name`, `title`, `description`, `metal_cost`, `energy_cost`, `build_time`, `health`, `speed`, `sight`, `radar`, `build_power`, `build_range`, `metal_make`, `energy_make`, `max_range`, `dps` (without D-guns and paralyzers), `targets_air` (boolean), `missile` (`metal_cost`, `energy_cost`, `seconds`, `limit`, `launch_with`, `anti_nuke_range`), `kind`, `tech_level`, `footprint` (`x`, `z`), `build_options` |
 | `list_build_options` | `unit_id` | `options`: `name`, `title`, `kind`, `metal_cost`, `energy_cost`, `tech_level` |
 | `find_build_position` | `name`, `x`, `z`, `radius` (default 600, max 2000), `facing` (0 to 3, default 0) | `x`, `z`, `facing` of the nearest legal position that overlaps no building your builders have queued. Extractors go to the nearest free spot |
 | `list_groups` | `group` | `groups`, as [below](#groups-and-standing-orders); only the named one, with unit IDs, when `group` is given |
@@ -235,7 +258,7 @@ estimates without a source.
 | Method | Params | Result |
 | --- | --- | --- |
 | `give_orders` | `orders`, a list of up to 100 | `results`, one per order in the same sequence: `ok`, `units` (count), `error`, `skipped`, the IDs that are dead or not the team's, `retreating`, how many of a `group` were left out, and `places` of a `build` order, the `[x, z]` of each building |
-| `set_group` | `group`, `add`, `remove`, `join_from`, `join_kind`, `retreat`, `attack_when_gathered`, `defend`, `rebuild`, `claim_metal`, `cancel`, `disband` | The group, as [below](#groups-and-standing-orders), and `skipped` for the IDs in `add` that are dead or not the team's |
+| `set_group` | `group`, `add`, `remove`, `join_from`, `join_kind`, `retreat`, `attack_when_gathered`, `defend`, `scout`, `avoid_guns`, `balance_economy`, `rebuild`, `claim_metal`, `reclaim`, `cancel`, `disband` | The group, as [below](#groups-and-standing-orders), and `skipped` for the IDs in `add` that are dead or not the team's |
 | `set_updates` | `interval_seconds` (5 to 600), `min_gap_seconds` (1 to 120), `wake_on` (event names); each optional | The settings now in force |
 | `set_game_speed` | `speed` (0.1 to 20), `paused` (boolean); each optional | `requested`, the params as applied. Refused while more than one client has a team, or the client plays another team than the local player's while that player is in the game |
 
@@ -255,13 +278,26 @@ that order. Units that are dead or not the team's are skipped, and the order fai
 | `unload` | `x`, `z`, `radius` (default 100) |
 | `build` | `name`, `x`, `z`, `facing` (default 0), `count` (default 1, max 20), `radius` (default 600, max 2000). Each building goes to the nearest legal place within `radius`, as `find_build_position` gives it. With `count` the units build one after another, and fewer when no more fit |
 | `produce` | `name`, `count` (default 1, max 100), `first` (default false): factories. Appended, or with `first` put behind the unit under construction and made once |
-| `dgun` | `target_id`, or `x`, `z` |
+| `dgun` | `target_id`, or `x`, `z`. Refused for units without such a weapon |
+| `stockpile` | `count`, from 0 to the limit of the unit type: how many missiles each unit keeps. As a state, it leaves the queue alone |
 | `stop` | A factory clears its production queue, and finishes the unit under construction |
 | `wait` | `enabled` (default true): false carries on. As a state, it leaves the queue alone |
 | `self_destruct` | Given again, it cancels the countdown |
 | `fire_state` | `state`: `hold_fire`, `return_fire`, `fire_at_will` |
 | `move_state` | `state`: `hold_position`, `maneuver`, `roam` |
 | `repeat`, `on_off`, `cloak` | `enabled` (boolean) |
+
+### Missiles
+
+Some units build missiles one by one and keep them: nukes, EMP and Juno missiles, and anti-nuke rockets. The game keeps
+building them up to a number wanted, which starts at the unit's limit and which `stockpile` changes. `missiles` of
+`get_unit` has `ready`, `wanted`, `limit`, `progress` of the next one (0 to 1) and `launch_with`, the command that launches
+one: `attack` for a silo, `dgun` for a unit that has other guns too, absent when none is needed. Drones are left out.
+
+An order to launch waits until a missile is ready. Its result has `launch`: `ready`, `next_progress` when none is, and for
+a nuke `covered_by`, `{name: count}` of the enemy anti-nukes that the team sees or remembers within reach of the target.
+
+An anti-nuke shows in the end of the missile: one that ends more than 200 elmos over the ground was intercepted.
 
 ### The overview
 
@@ -317,24 +353,32 @@ has one kind:
 | --- | --- | --- |
 | `retreat` | `x`, `z`, `below` (default 0.3), `until` (default 0.9) | A member whose health falls under `below` moves to the place, and rejoins the others at `until` |
 | `attack_when_gathered` | `count`, `x`, `z`, `target_x`, `target_z`, `repeat` (default false) | The members gather. Once `count` are there, all of these fight their way to the target. Ends then, unless it repeats |
-| `defend` | `x`, `z`, `radius` (max 5000) | The members wait at the place, and fight visible enemies within the radius |
+| `defend` | `x`, `z`, `radius` (max 5000), `help_radius` | The members wait at the place, and fight visible enemies within the radius. With `help_radius`, they also go to a constructor or commander of the team that an enemy hits within that distance of the place. Of several such groups the nearest goes |
+| `scout` | `x`, `z`, `radius` (all three left out: the whole map), `every` (30 to 3600 seconds, default 120) | Each member goes to the nearest place that was out of sight for that long and that no other goes to, and home when none is left. Where a scout is lost, none goes for 5 minutes |
+| `avoid_guns` | `min_range` (default 800, max 2500) | Members that do not fly stop 150 elmos before the reach of a known enemy defence with at least that range, and wait where they last were safe. Guns that reach further than 2500 are ignored, because they reach most of the map |
+| `balance_economy` | `x`, `z`, `radius` (max 2000), `power` and `build_power` (buildings; at least one), `limit` (default 10, max 100) | Idle builders put up `power` when energy would run out within 30 seconds, and `build_power` when metal is above 60% of storage and rising. One building at a time, with all of them on it. Ends at the limit, or when no place is left |
 | `rebuild` | `unit_ids` (buildings) | Idle builders replace these buildings when they are destroyed. Given again, it adds buildings |
 | `claim_metal` | `name` (an extractor), `x`, `z`, `radius` | Idle builders put extractors on the free metal spots within the radius |
+| `reclaim` | `x`, `z`, `radius` | Idle builders reclaim features with metal within the radius, up to 5 in a trip, unless the metal storage is almost full |
 
-A group has one standing order of each kind, and not both `defend` and `attack_when_gathered`. `cancel` takes a list
+A group has one standing order of each kind, and only one of `defend`, `attack_when_gathered` and `scout`. Builders look
+for work in the order `balance_economy`, `rebuild`, `claim_metal`, `reclaim`. `cancel` takes a list
 of kinds. A unit is in one group at most, and adding it to another moves it. `join_from` lists factories whose new units
 of `join_kind` (`combat`, the default, or `builder`) join by themselves. A call with an error changes nothing.
 
 Who goes first:
 
 - A direct order, from the client or from a person who shares the team, wins over standing orders. The unit no longer
-  gathers or defends until `add` names it again, and one that was retreating does not retreat again before it has
+  gathers, defends or scouts until `add` names it again, and one that was retreating does not retreat again before it has
   recovered. Setting a fire state or another state changes nothing here.
 - An order to a `group` leaves out the members that are retreating.
+- `avoid_guns` lets a client's `fight` or `attack` go ahead when it leads to a place within the gun's reach, and stops
+  all else. A unit that a person ordered is left alone until the client orders it again.
 - Builders stay away while armed enemies, or enemy defences seen earlier, reach the site.
 - A building that the team removes on purpose is no longer rebuilt, and an upgrade takes the place of the old one.
 
-Idle builders with `rebuild` or `claim_metal` are not reported idle, except when no metal spot is left to claim.
+Idle builders with such work are not reported idle, except for `claim_metal` when no spot is left to claim. Scouting
+itself is not reported: what the scouts find comes as `enemy_spotted`.
 
 Each group in the results has:
 
@@ -345,7 +389,7 @@ Each group in the results has:
 | `x`, `z`, `health` | The centre and the mean health of its units. `health` is 0 to 1, left out when it rounds to 1 |
 | `orders` | `{order: count}`, `none` included |
 | `join_from`, `join_kind` | Present when factories feed the group |
-| `standing_orders` | By kind, the fields it was given and how far it is: `retreating` (unit IDs), `gathered` and `on_the_way`, `defenders` and `fighting`, `buildings` (count) and `missing`, `under_way` and `open_spots` |
+| `standing_orders` | By kind, the fields it was given and how far it is: `retreating` (unit IDs), `gathered` and `on_the_way`, `defenders` and `fighting`, `buildings` (count) and `missing`, `under_way` with `open_spots`, `wrecks_left` or `overdue` places, `guns` known and units `held`, `built` and `building`, and `waiting_for`, why nothing happens |
 
 Groups belong to the client's seat. They last until the client leaves the team, and survive a reload of LuaUI.
 
