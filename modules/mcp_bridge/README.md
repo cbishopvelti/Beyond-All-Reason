@@ -30,6 +30,7 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 | `teams.lua` | Which teams may be played, their names and factions |
 | `gadgets/api_mcp_bridge.lua` | The gadget: runs methods as a team, records events, gives checked orders in synced code |
 | `queries.lua` | Read-only methods |
+| `overview.lua` | `get_overview` and `get_path` |
 | `guide.lua` | The strategy guide of `get_guide` |
 | `orders.lua` | Methods that act |
 | `order_message.lua` | An order on its way from unsynced to synced code |
@@ -184,6 +185,8 @@ turrets find their own work, so they are never reported idle.
 | `get_summary` | | `frame`, `time`, `paused`, `speed`, `started`, `over`, `team_id`, `faction`, `metal` and `energy` (each `current`, `storage`, `income`, `expense`, `pull`), `own_units` (`{name: count}`), `under_construction` (count), `idle_builders` and `idle_factories` (unit ID lists), `visible_enemies` (`{name: count}`, with radar contacts under `unknown`), `remembered_enemies` (`{name: count}`, buildings seen earlier and not visible now), `wind` |
 | `get_guide` | | `win_condition` of this match, `guide` (text), `siege_ranges` (the team's own) and `enemy_defence_ranges` (each `{name: range}`, absent while the faction is unknown) |
 | `get_map` | | `name`, `width`, `height`, `min_ground`, `max_ground`, `water` (boolean), `wind_min`, `wind_max`, `tidal`, `start_position` (`x`, `z`), `metal_map` (true where metal is everywhere, and `metal_spots` is empty), `metal_spots` and `geo_spots` (each `[x, z]` pairs under `free`, `own`, `ally` or `enemy`, by who holds the spot; an empty one is absent) |
+| `get_overview` | | `cell` (elmos), `terrain` and `enemies`, as [below](#the-overview) |
+| `get_path` | `unit_id` (own), `x`, `z` | `reachable`, `length` (elmos), `seconds` at full speed, `waypoints` (up to 6 `[x, z]`, the last where the path ends, which is short of `x`, `z` when that is not reachable), `guns` (`{name: count}` of the known enemy buildings whose range the path enters). Only `reachable` when no path was found. Aircraft fly straight, and get no `guns` |
 | `list_teams` | | `teams`: `team_id`, `ally_team_id`, `relation` (`self`, `ally`, `enemy`), `faction`, `is_ai`, `dead`, `name` |
 | `list_units` | `scope` (`own`, `ally`, `enemy`; default `own`), `kind` (`builder`, `factory`, `combat`, `building`, `economy`), `name`, `x`, `z`, `radius`, `detail` (`areas`, `ids`, `units`; default `areas`), `limit` (of areas or units; default 100, max 500) | `areas` or `units`, as [below](#lists-of-units); `total` (units), `truncated` |
 | `get_unit` | `unit_id` | A row of `units` plus `title`, `max_health`, `orders` (`command`, target or position), `build_options` (names), `fire_state`, `move_state`, `repeat`, as far as the team may see |
@@ -238,6 +241,24 @@ order fails only when no other is left.
 | `fire_state` | `state`: `hold_fire`, `return_fire`, `fire_at_will` |
 | `move_state` | `state`: `hold_position`, `maneuver`, `roam` |
 | `repeat`, `on_off`, `cloak` | `enabled` (boolean) |
+
+### The overview
+
+`terrain` and `enemies` are grids: a list of rows from north to south, each a string with one character per cell from west
+to east. A cell is a square of `cell` elmos, which gives at most 16 along the map's longer side.
+
+| Grid | Character | Meaning |
+| --- | --- | --- |
+| `terrain` | `.` | Mostly ground that tanks can cross |
+| | `^` | Mostly too steep for tanks. Bots and all-terrain units may still get through |
+| | `~` | Mostly too deep for them |
+| `enemies` | `1` to `9` | This many known enemy buildings can hit the cell's centre, or stand in the cell and are armed; 9 stands for more too |
+| | `b` | Unarmed enemy buildings |
+| | `.` | None known |
+
+`enemies` holds the buildings that the team sees or remembers, and is absent when there are none. Buildings that hit only
+aircraft, or whose weapon must be stocked, such as a missile silo, count as unarmed. The path comes from the game's own path
+finder, as for a player's order.
 
 ### Lists of units
 

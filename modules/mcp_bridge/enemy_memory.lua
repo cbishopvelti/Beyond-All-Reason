@@ -84,6 +84,19 @@ function EnemyMemory.GetUnseen(teamID)
 end
 
 ---@param teamID TeamID
+---@return McpMemory[] all by unit ID, also those that the team sees now
+function EnemyMemory.GetAll(teamID)
+	local all = {}
+	for _, memory in pairs(memories[teamID] or {}) do
+		all[#all + 1] = memory
+	end
+	table.sort(all, function(a, b)
+		return a.unitID < b.unitID
+	end)
+	return all
+end
+
+---@param teamID TeamID
 ---@param unitID UnitID
 ---@return McpMemory?
 function EnemyMemory.Get(teamID, unitID)
