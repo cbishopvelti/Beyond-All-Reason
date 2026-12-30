@@ -46,6 +46,10 @@ class GetSummary(Params):
     """
 
 
+class GetGuide(Params):
+    """How this match is won, and a short strategy guide for your faction and this map. Read it once, at the start."""
+
+
 class GetMap(Params):
     """The map: size in elmos, terrain, wind, your start position, and where metal spots and geothermal vents are.
 
@@ -235,6 +239,7 @@ class WaitForUpdate(Params):
 
 QUERIES: dict[str, type[Params]] = {
     "get_summary": GetSummary,
+    "get_guide": GetGuide,
     "get_map": GetMap,
     "list_teams": ListTeams,
     "list_units": ListUnits,

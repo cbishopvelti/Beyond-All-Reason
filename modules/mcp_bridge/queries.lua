@@ -4,6 +4,7 @@
 
 local buildSites = require("modules/mcp_bridge/build_sites")
 local enemyMemory = require("modules/mcp_bridge/enemy_memory")
+local guide = require("modules/mcp_bridge/guide")
 local teams = require("modules/mcp_bridge/teams")
 local unitBlocking = require("common/unitBlocking")
 local unitIdleStates = require("modules/unit_idle_states")
@@ -711,6 +712,10 @@ local function describeSpots(teamID, spots, isMetal)
 		}
 	end
 	return rows
+end
+
+function queries.get_guide(teamID)
+	return guide.Get(teamID)
 end
 
 function queries.get_map(teamID)
