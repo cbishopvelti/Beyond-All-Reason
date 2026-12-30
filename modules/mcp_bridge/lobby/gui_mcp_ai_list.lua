@@ -23,6 +23,7 @@ local Codes = VFS.Include("LuaMenu/mcp_bridge/codes.lua", nil, VFS.RAW)
 local Instructions = VFS.Include("LuaMenu/mcp_bridge/instructions.lua", nil, VFS.RAW)
 local Listener = VFS.Include("LuaMenu/mcp_bridge/listener.lua", nil, VFS.RAW)
 local Picks = VFS.Include("LuaMenu/mcp_bridge/picks.lua", nil, VFS.RAW)
+local TextArea = VFS.Include("LuaMenu/mcp_bridge/text_area.lua", nil, VFS.RAW)
 
 local PROTOCOL = 2
 local DEFAULT_PORT = 51235
@@ -60,9 +61,7 @@ local CONNECTED = [[
 local HELPER_NEXT = "Once it has started, tell Claude in the chat what to do."
 local AI_NEXT = "If Claude has stopped waiting by then, tell it in the chat that the match has started."
 local INSTRUCTIONS_HELP = [[
-These tell the chat how to behave, one on each row. It gets them when it joins, when the match starts, and when you change them before that.]]
-local INSTRUCTION_ROWS = 12
-local ROW_HEIGHT = 30
+These tell the chat how to behave. It gets them when it joins, when the match starts, and when you change them before that.]]
 local OFFLINE = [[
 The chat picked for this AI is not connected. It plays it again when it joins under its old name.]]
 local MOD_OPTION = "mcp_player_client"
@@ -244,19 +243,6 @@ end
 --------------------------------------------------------------------------------
 -- The window with the instructions for one chat -------------------------------
 
----@param text string
----@return string[] lines without the empty ones
-local function splitLines(text)
-	local lines = {}
-	for line in text:gmatch("[^\r\n]+") do
-		line = line:match("^%s*(.-)%s*$")
-		if line ~= "" then
-			lines[#lines + 1] = line
-		end
-	end
-	return lines
-end
-
 ---@param aiName string
 ---@param text string
 local function saveForAi(aiName, text)
@@ -293,42 +279,20 @@ local function showInstructions(aiName, onClose)
 	end
 	addText(15, 30, 3, "Instructions for " .. (aiName and "the chat that plays " .. aiName or "your own chat"))
 	addText(50, 40, 1, INSTRUCTIONS_HELP)
-	local panel = Chili.ScrollPanel:New({
+	local area = TextArea.New({
 		x = 10,
 		right = 10,
 		y = 95,
 		bottom = 80,
-		horizontalScrollbar = false,
+		padding = { 8, 6, 6, 6 },
+		objectOverrideFont = Configuration:GetFont(2),
 		parent = dialog,
 	})
-	local rows = {} ---@type table[]
-	local function fill(text)
-		local lines = splitLines(text)
-		for i = #rows + 1, math.max(INSTRUCTION_ROWS, #lines + 2) do
-			rows[i] = Chili.EditBox:New({
-				x = 0,
-				right = 0,
-				y = (i - 1) * ROW_HEIGHT,
-				height = ROW_HEIGHT - 2,
-				text = "",
-				useIME = false,
-				objectOverrideFont = Configuration:GetFont(1),
-				parent = panel,
-			})
-		end
-		for i, row in ipairs(rows) do
-			row:SetText(lines[i] or "")
-		end
-	end
-	fill(Instructions.Get(role, aiName and Picks.GetInstructions(getLobby(), aiName) or nil))
+	area:SetValue(Instructions.Get(role, aiName and Picks.GetInstructions(getLobby(), aiName) or nil))
 
 	local function addSave(x, width, caption, save)
 		addButton(dialog, x, width, caption, "action_button", function()
-			local texts = {}
-			for i, row in ipairs(rows) do
-				texts[i] = row.text
-			end
-			save(table.concat(splitLines(table.concat(texts, "\n")), "\n"))
+			save(area:GetValue():match("^%s*(.-)%s*$"))
 			picksTimer = PICKS_SECONDS -- tell the clients at once
 			close()
 		end)
@@ -344,7 +308,7 @@ local function showInstructions(aiName, onClose)
 		end)
 	end
 	addButton(dialog, "50%", "24%", "Default text", "option_button", function()
-		fill(Instructions.GetDefault(role))
+		area:SetValue(Instructions.GetDefault(role))
 	end)
 	addButton(dialog, "76%", "24%", "Cancel", "negative_button", close)
 end

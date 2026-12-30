@@ -16,6 +16,8 @@ FILES = {
     "instructions.lua": "mcp_bridge/instructions.lua",
     "listener.lua": "mcp_bridge/listener.lua",
     "lobby/picks.lua": "mcp_bridge/picks.lua",
+    "lobby/text_area.lua": "mcp_bridge/text_area.lua",
+    "lobby/text_editor.lua": "mcp_bridge/text_editor.lua",
 }
 CONFIG = "Config/IGL_data.lua"
 # The lobby's own switch for widgets that did not come with it, for which it has no button.
