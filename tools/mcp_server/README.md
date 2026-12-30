@@ -101,13 +101,21 @@ server.
 ## Tools
 
 There is one tool for each method in the [bridge README](../../modules/mcp_bridge/README.md#methods), with the same name
-and parameters. When a call fails, the LLM gets the reason as the tool's result.
+and parameters. The result of `give_orders` counts the orders that went through as `done`, and lists only the `others`, with
+their position in the call. When a call fails, the LLM gets the reason as the tool's result.
 
 ## Updates
 
 The game sends an update on a schedule and when something important happens; `set_updates` changes both. Updates that
 arrive while the LLM is busy are merged into one, with the newest summary and all events. Past 1000 events, the oldest
 are dropped and counted in `dropped_events`. When the LLM's team changes, updates about the earlier team are dropped.
+
+An LLM reads its whole chat again at each step, so the server shortens updates. The first one has the whole `summary`.
+Later ones have `changes`: what differs from the update before, with the new count of each unit type whose count changed.
+`time`, `metal` and `energy` always come; an unchanged `storage`, and an `expense` equal to `pull`, are left out.
+Events of one type within 1000 elmos become one, with `units` in place of the single names and IDs: counts for
+`unit_destroyed`, `enemy_spotted` and `enemy_destroyed`, unit IDs for `unit_finished` and `unit_idle`, and names plus
+`hits` for `under_attack`.
 
 | Mode | How the LLM gets updates | Works in |
 | --- | --- | --- |
@@ -142,6 +150,7 @@ The tests run the server between an MCP client and a simulated game on a socket.
 | File | Holds |
 | --- | --- |
 | `src/bar_mcp/game.py` | The connection to the game, the team it gives, requests, and merging of updates |
+| `src/bar_mcp/digest.py` | What shortens updates and the results of orders |
 | `src/bar_mcp/tools.py` | The tools' descriptions and parameters |
 | `src/bar_mcp/chats.py` | The server for `--chats`: a player for each chat |
 | `src/bar_mcp/lobby.py` | The installer of the lobby add-on |

@@ -1,7 +1,7 @@
 local SpecEnv = VFS.Include("spec/support/spec_env.lua")
 
 local HUMAN_TEAM, RED, BLUE, GAIA = 0, 1, 2, 3
-local BUILDER, TANK = 1, 2
+local BUILDER, TANK, TURRET = 1, 2, 3
 
 describe("MCP Bridge gadget", function()
 	local gadget ---@type table<string, any>
@@ -13,6 +13,7 @@ describe("MCP Bridge gadget", function()
 	local idle ---@type table<integer, boolean>
 	local readAs ---@type integer? the team that CallAsTeam runs for
 	local given ---@type table[]
+	local frame ---@type integer
 	local players ---@type table<integer, { spectator: boolean, team: integer }>
 	local env ---@type table
 
@@ -54,8 +55,13 @@ describe("MCP Bridge gadget", function()
 					end,
 				}),
 			},
+			CMD = { WAIT = 5 },
 			Game = { gameSpeed = 30 },
-			UnitDefs = { [BUILDER] = { name = "armck" }, [TANK] = { name = "armstump" } },
+			UnitDefs = {
+				[BUILDER] = { name = "armck" },
+				[TANK] = { name = "armstump", speed = 80 },
+				[TURRET] = { name = "armllt", speed = 0 },
+			},
 			includes = {
 				["modules/mcp_bridge/queries.lua"] = {
 					get_summary = function(teamID)
@@ -109,7 +115,7 @@ describe("MCP Bridge gadget", function()
 					return a == b
 				end,
 				GetGameFrame = function()
-					return 300
+					return frame
 				end,
 				GetTeamResources = function()
 					return 500, 1000
@@ -128,7 +134,7 @@ describe("MCP Bridge gadget", function()
 				end,
 				GetUnitDefID = function(unitID)
 					local unit = units[unitID]
-					return (readAs == unit.team or unit.seenBy[readAs]) and unit.def or nil
+					return (not readAs or readAs == unit.team or unit.seenBy[readAs]) and unit.def or nil
 				end,
 				IsUnitInLos = function(unitID, allyTeamID)
 					return units[unitID].seenBy[allyTeamID - 10] == true
@@ -136,8 +142,23 @@ describe("MCP Bridge gadget", function()
 				GetUnitIsDead = function()
 					return false
 				end,
-				GetUnitPosition = function()
-					return 10.6, 0, 20.2
+				GetUnitPosition = function(unitID)
+					local unit = units[unitID]
+					if not readAs or readAs == unit.team or unit.seenBy[readAs] then
+						return 10.6, 0, 20.2
+					end
+				end,
+				GetAllUnits = function()
+					return table.sortedKeys(units)
+				end,
+				IsPosInLos = function()
+					return false
+				end,
+				GetFactoryCommands = function(unitID)
+					return units[unitID].factoryQueue
+				end,
+				GetUnitCurrentCommand = function(unitID)
+					return units[unitID].order
 				end,
 				GiveOrderToUnitArray = function(...)
 					given[#given + 1] = { ... }
@@ -152,8 +173,8 @@ describe("MCP Bridge gadget", function()
 
 	---@return table<integer, string[]> names of the events that each client got
 	local function eventsByClient()
-		for second = 11, 60 do
-			gadget:GameFrame(second * 30)
+		for second = 1, 50 do
+			gadget:GameFrame(frame + second * 30)
 		end
 		local events = {}
 		for _, delivery in ipairs(delivered) do
@@ -168,6 +189,7 @@ describe("MCP Bridge gadget", function()
 	before_each(function()
 		seats = { { seatID = 1, teamID = RED, clientID = 51 }, { seatID = 2, teamID = BLUE, clientID = 52 } }
 		requests, delivered, idle, given = {}, {}, {}, {}
+		frame = 300
 		players = { [0] = { spectator = false, team = HUMAN_TEAM } }
 		units = {
 			[11] = { team = RED, def = BUILDER, seenBy = {} },
@@ -243,6 +265,54 @@ describe("MCP Bridge gadget", function()
 			}, eventsByClient())
 		end)
 
+		it("reports an enemy that comes back into sight only after a while, and a building only once", function()
+			start(false)
+			gadget:Update()
+			units[21].seenBy = { [RED] = true }
+			units[22] = { team = BLUE, def = TURRET, seenBy = { [RED] = true } }
+			local function countSpotted()
+				delivered = {}
+				gadget:UnitEnteredLos(21, BLUE, RED + 10, TANK)
+				gadget:UnitEnteredLos(22, BLUE, RED + 10, TURRET)
+				return #eventsByClient()[51]
+			end
+			assert.equal(2, countSpotted())
+			frame = frame + 100 * 30
+			assert.equal(0, countSpotted())
+			frame = frame + 180 * 30
+			assert.equal(1, countSpotted())
+		end)
+
+		it("names an attacker that the team sees or remembers, and no other", function()
+			start(false)
+			gadget:Update()
+			units[32] = { team = BLUE, def = TURRET, seenBy = { [RED] = true } }
+			gadget:UnitEnteredLos(32, BLUE, RED + 10, TURRET)
+			local function hitBy(attackerID, attackerTeam)
+				delivered = {}
+				seats = { { seatID = seats[1].seatID + 1, teamID = RED, clientID = 51 } }
+				gadget:Update()
+				gadget:UnitDamaged(12, TANK, RED, 5, false, 1, 1, attackerID, nil, attackerTeam)
+				eventsByClient()
+				for _, delivery in ipairs(delivered) do
+					for _, event in ipairs(delivery.message.events) do
+						if event.event == "under_attack" then
+							return event
+						end
+					end
+				end
+			end
+			units[32].seenBy = {}
+			assert.same({ { unit_id = 32, name = "armllt", x = 10, z = 20 } }, hitBy(32, BLUE).attackers)
+			local unseen = hitBy(21, BLUE)
+			assert.is_nil(unseen.attackers)
+			assert.is_true(unseen.unknown_attacker)
+			units[21].seenBy = { [RED] = true }
+			assert.equal(21, hitBy(21, BLUE).attackers[1].unit_id)
+			assert.is_nil(hitBy(11, RED).attackers)
+			assert.is_nil(hitBy(nil, nil).unknown_attacker)
+		end)
+
 		it("reports a builder that runs out of orders once", function()
 			start(false)
 			gadget:Update()
@@ -287,6 +357,14 @@ describe("MCP Bridge gadget", function()
 		it("gives an order to the units that the team still has", function()
 			assert.same({ { 11, 12 }, 10, { 1, 2, 3 }, { "shift" } }, send(0, "mcp_order|1|10|shift|11,12,21,99|1,2,3"))
 			assert.is_nil(send(0, "mcp_order|1|10|shift|21|1,2,3"))
+		end)
+
+		it("toggles the wait only of units that are in the other state", function()
+			units[11].order = 5
+			units[13] = { team = RED, def = BUILDER, seenBy = {}, factoryQueue = { { id = 5 } } }
+			units[14] = { team = RED, def = BUILDER, seenBy = {}, factoryQueue = {} }
+			assert.same({ { 12, 14 }, 5, {}, {} }, send(0, "mcp_order|1|5||11,12,13,14|1"))
+			assert.same({ { 11, 13 }, 5, {}, {} }, send(0, "mcp_order|1|5||11,12,13,14|0"))
 		end)
 
 		it("takes orders only from the player who runs the team, in a game without other players", function()

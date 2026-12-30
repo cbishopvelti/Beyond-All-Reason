@@ -91,6 +91,20 @@ describe("MCP bridge updates", function()
 		assert.same({ "armpw", "armck" }, events[1].names)
 	end)
 
+	it("lists each known attacker once, and says when there were others", function()
+		for i, attacker in ipairs({ { unit_id = 8, name = "corllt" }, { unit_id = 8, name = "corllt" }, {} }) do
+			updates:record({ event = "under_attack", name = "armpw", x = 10, z = 10, attacker = attacker }, i)
+		end
+		updates:record({ event = "unit_destroyed", unit_id = 1, name = "armpw", x = 10, z = 10 }, 4)
+		updates:send("event", 5)
+		local attack, loss = sent[1].events[1], sent[1].events[2]
+		assert.same({ { unit_id = 8, name = "corllt" } }, attack.attackers)
+		assert.is_true(attack.unknown_attacker)
+		assert.is_nil(attack.attacker)
+		assert.is_nil(loss.attackers)
+		assert.is_nil(loss.unknown_attacker)
+	end)
+
 	it("starts a new merged event after an update", function()
 		local attack = { event = "enemy_spotted", unit_id = 1, name = "corak", x = 10, z = 10 }
 		updates:record(attack, 1)

@@ -49,7 +49,7 @@ class GetSummary(Params):
 class GetMap(Params):
     """The map: size in elmos, terrain, wind, your start position, and where metal spots and geothermal vents are.
 
-    Metal spots limit your economy. One without `occupied_by` looks free.
+    Metal spots limit your economy. Spots are `[x, z]`, grouped by who holds them.
     """
 
 
@@ -58,10 +58,14 @@ class ListTeams(Params):
 
 
 class ListUnits(Params):
-    """Units you can see, optionally by owner, kind, name or area.
+    """Units you can see, gathered into areas, optionally by owner, kind, name or place.
 
-    `x`, `z` and `radius` go together. `health` and `build_progress` run from 0 to 1. An enemy known only from radar
-    has `radar: true` and no `name`.
+    An area has its centre, and `units` by name: IDs for your factories and mobile units, counts for the rest, `unknown`
+    for enemies seen only on radar. Its `health` is the mean, from 0 to 1, left out when full.
+    `remembered` are enemy buildings that you saw earlier and cannot see now: they may be gone. `remembered_armed` has the
+    range of the armed ones in elmos, and their places as `[x, z, last_seen]`. To attack one, give its `x` and `z`.
+
+    Rows for single units cost far more to read, so ask for them only with a filter. `x`, `z` and `radius` go together.
     """
 
     scope: Annotated[Literal["own", "ally", "enemy"] | None, Field(description="Default own")] = None
@@ -70,7 +74,11 @@ class ListUnits(Params):
     x: X | None = None
     z: Z | None = None
     radius: Radius | None = None
-    limit: Annotated[int | None, Field(ge=1, le=500, description="Default 100")] = None
+    detail: Annotated[
+        Literal["areas", "ids", "units"] | None,
+        Field(description="Default areas. ids: areas with the ID of every unit. units: a row for each unit"),
+    ] = None
+    limit: Annotated[int | None, Field(ge=1, le=500, description="Areas or units. Default 100")] = None
 
 
 class GetUnit(Params):
@@ -106,12 +114,19 @@ class FindBuildPosition(Params):
 
 
 class ListFeatures(Params):
-    """Wrecks, rocks and trees in an area, with the metal and energy that reclaiming them gives."""
+    """Wrecks, rocks and trees near a place, with the metal and energy that reclaiming them gives.
+
+    They are gathered into circles, whose `x`, `z` and `radius` a reclaim or resurrect order takes. `wrecks` are the units
+    that can be resurrected.
+    """
 
     x: X
     z: Z
     radius: Radius
-    limit: Annotated[int | None, Field(ge=1, description="Default 50")] = None
+    detail: Annotated[
+        Literal["areas", "features"] | None, Field(description="Default areas. features: a row for each, with its ID")
+    ] = None
+    limit: Annotated[int | None, Field(ge=1, description="Areas or features. Default 50")] = None
 
 
 class Order(Params):
@@ -151,6 +166,7 @@ class Order(Params):
     name: UnitName | None = None
     facing: Facing | None = None
     count: Annotated[int | None, Field(ge=1, le=100, description="Default 1")] = None
+    first: Annotated[bool | None, Field(description="For produce: ahead of the rest of the queue")] = None
     state: (
         Literal["hold_fire", "return_fire", "fire_at_will", "hold_position", "maneuver", "roam"] | None
     ) = None
@@ -172,16 +188,20 @@ class GiveOrders(Params):
     - resurrect: `feature_id`, or `x`, `z`, `radius`
     - unload: `x`, `z`, optional `radius` (default 100)
     - build: `name`, `x`, `z`, optional `facing`. For builders.
-    - produce: `name`, optional `count`. For factories; always added to the queue.
-    - stop, wait, self_destruct: nothing. `wait` toggles, and so does `self_destruct` during its countdown.
+    - produce: `name`, optional `count`. For factories; added to the end of the queue. `first: true` puts it right
+      behind the unit under construction, for something urgent, and makes it once even if the factory repeats.
+    - stop: nothing. It drops all orders; a factory clears its queue, and finishes the unit under construction.
+    - wait: nothing to pause, `enabled: false` to carry on. The queue is kept.
+    - self_destruct: nothing. Given again during the countdown, it cancels.
     - fire_state: `state` of hold_fire, return_fire or fire_at_will
     - move_state: `state` of hold_position, maneuver or roam
     - repeat, on_off, cloak: `enabled`
 
-    States, from fire_state to cloak, apply at once and leave the queue alone.
+    wait and the states, from fire_state to cloak, apply at once and leave the queue alone.
 
     To chain orders for a unit, such as several buildings, set `queue: true` on all but the first. Queueing an order the
-    unit already has cancels it. An order that names a unit you do not own fails for all its units.
+    unit already has cancels it. Units that have died are left out, and the result lists them in `skipped`; the others
+    carry out the order.
     """
 
     orders: Annotated[list[Order], Field(min_length=1, max_length=100)]

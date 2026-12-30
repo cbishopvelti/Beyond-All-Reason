@@ -16,15 +16,30 @@ local OrderMessage = require("modules/mcp_bridge/order_message")
 local Teams = require("modules/mcp_bridge/teams")
 
 if gadgetHandler:IsSyncedCode() then
+	---@param unitID UnitID
+	---@return boolean
+	local function isWaiting(unitID)
+		-- a factory keeps its wait in its build queue, and any other unit gives nil for that
+		local queue = Spring.GetFactoryCommands(unitID, 1)
+		if queue then
+			return queue[1] ~= nil and queue[1].id == CMD.WAIT
+		end
+		return Spring.GetUnitCurrentCommand(unitID) == CMD.WAIT
+	end
+
 	function gadget:RecvLuaMsg(message, playerID)
 		local order = OrderMessage.Decode(message)
 		if not order then
 			return false
 		end
 		if Teams.MayPlay(playerID, order.teamID) then
+			local wait
+			if order.commandID == CMD.WAIT then
+				wait, order.params = order.params[1] == 1, {}
+			end
 			local unitIDs = {}
 			for _, unitID in ipairs(order.unitIDs) do
-				if Spring.GetUnitTeam(unitID) == order.teamID then
+				if Spring.GetUnitTeam(unitID) == order.teamID and (wait == nil or isWaiting(unitID) ~= wait) then
 					unitIDs[#unitIDs + 1] = unitID
 				end
 			end
@@ -37,6 +52,7 @@ if gadgetHandler:IsSyncedCode() then
 	return
 end
 
+local EnemyMemory = require("modules/mcp_bridge/enemy_memory")
 local Orders = require("modules/mcp_bridge/orders")
 local Queries = require("modules/mcp_bridge/queries")
 local UnitIdleStates = require("modules/unit_idle_states")
@@ -86,6 +102,23 @@ local function isIdle(unitID)
 	return unitDefID ~= nil and not Spring.GetUnitIsDead(unitID) and UnitIdleStates.IsIdle(unitID, unitDefID)
 end
 
+---@param teamID TeamID
+---@return boolean
+local function isEnemyOf(teamID, otherTeamID)
+	return otherTeamID ~= GAIA_TEAM_ID and not Spring.AreTeamsAllied(otherTeamID, teamID)
+end
+
+---To be called as the team.
+---@param teamID TeamID
+local function rememberVisible(teamID)
+	for _, unitID in ipairs(Spring.GetAllUnits()) do
+		local unitTeamID = Spring.GetUnitTeam(unitID)
+		if unitTeamID and isEnemyOf(teamID, unitTeamID) then
+			EnemyMemory.See(teamID, unitID)
+		end
+	end
+end
+
 ---@param seat McpSeat
 ---@return McpTeamView
 local function newView(seat)
@@ -100,10 +133,12 @@ local function newView(seat)
 		end,
 	})
 	updates:restart(Spring.GetGameFrame())
+	local access = { ctrl = teamID, read = teamID, select = teamID }
+	CallAsTeam(access, rememberVisible, teamID)
 	return {
 		seat = seat,
 		allyTeamID = Spring.GetTeamAllyTeamID(teamID),
-		access = { ctrl = teamID, read = teamID, select = teamID },
+		access = access,
 		updates = updates,
 		wasIdle = {},
 		lastSpotted = {},
@@ -182,7 +217,8 @@ end
 ---@param view McpTeamView
 ---@param name string
 ---@param unitID UnitID
-local function recordUnit(view, name, unitID)
+---@param attacker table? what the event says of who did it
+local function recordUnit(view, name, unitID, attacker)
 	local unitDefID = Spring.GetUnitDefID(unitID)
 	local x, _, z = Spring.GetUnitPosition(unitID)
 	if unitDefID and x then
@@ -192,12 +228,38 @@ local function recordUnit(view, name, unitID)
 			name = UnitDefs[unitDefID].name,
 			x = math.floor(x),
 			z = math.floor(z),
+			attacker = attacker,
 		}, Spring.GetGameFrame())
 	end
 end
 
 local function recordUnitAs(view, name, unitID)
 	CallAsTeam(view.access, recordUnit, view, name, unitID)
+end
+
+---What the team knows of an enemy that hits it: it sees the enemy, or remembers the building.
+---@param view McpTeamView
+---@param attackerID UnitID
+---@return table attacker empty for one that the team does not know
+local function describeAttacker(view, attackerID)
+	local unitDefID = Spring.GetUnitDefID(attackerID)
+	local x, _, z = Spring.GetUnitPosition(attackerID)
+	if not unitDefID or not x then
+		local memory = EnemyMemory.Get(view.seat.teamID, attackerID)
+		if not memory then
+			return {}
+		end
+		unitDefID, x, z = memory.defID, memory.x, memory.z
+	end
+	return { unit_id = attackerID, name = UnitDefs[unitDefID].name, x = math.floor(x), z = math.floor(z) }
+end
+
+---@param view McpTeamView
+---@param name string
+---@param unitID UnitID
+---@param attackerID UnitID?
+local function recordHit(view, name, unitID, attackerID)
+	recordUnit(view, name, unitID, attackerID and describeAttacker(view, attackerID))
 end
 
 -- The engine leaves out many idle units, such as finished factories and new builders.
@@ -240,7 +302,17 @@ local function sendGameOver(view, won)
 end
 
 local function isEnemy(view, teamID)
-	return teamID ~= GAIA_TEAM_ID and not Spring.AreTeamsAllied(teamID, view.seat.teamID)
+	return isEnemyOf(view.seat.teamID, teamID)
+end
+
+---@param view McpTeamView
+---@param name string
+---@param unitID UnitID
+---@param attackerID UnitID?
+---@param attackerTeam TeamID?
+local function recordHitAs(view, name, unitID, attackerID, attackerTeam)
+	local isByEnemy = attackerID and attackerTeam and isEnemy(view, attackerTeam)
+	CallAsTeam(view.access, recordHit, view, name, unitID, isByEnemy and attackerID or nil)
 end
 
 function gadget:Initialize()
@@ -267,6 +339,7 @@ end
 function gadget:GameFrame(frame)
 	if frame % GAME_SPEED == 0 then
 		for _, view in pairs(views) do
+			EnemyMemory.Refresh(view.seat.teamID, view.allyTeamID, frame)
 			CallAsTeam(view.access, follow, view, frame)
 		end
 	end
@@ -296,20 +369,21 @@ function gadget:UnitFinished(unitID, _, unitTeam)
 	end
 end
 
-function gadget:UnitDestroyed(unitID, _, unitTeam)
+function gadget:UnitDestroyed(unitID, _, unitTeam, attackerID, _, attackerTeam)
 	for teamID, view in pairs(views) do
 		if teamID == unitTeam then
-			recordUnitAs(view, "unit_destroyed", unitID)
+			recordHitAs(view, "unit_destroyed", unitID, attackerID, attackerTeam)
 		elseif isEnemy(view, unitTeam) and Spring.IsUnitInLos(unitID, view.allyTeamID) then
 			recordUnitAs(view, "enemy_destroyed", unitID)
+			EnemyMemory.Forget(teamID, unitID)
 		end
 		view.lastSpotted[unitID] = nil
 	end
 end
 
-function gadget:UnitDamaged(unitID, _, unitTeam)
+function gadget:UnitDamaged(unitID, _, unitTeam, _, _, _, _, attackerID, _, attackerTeam)
 	if views[unitTeam] then
-		recordUnitAs(views[unitTeam], "under_attack", unitID)
+		recordHitAs(views[unitTeam], "under_attack", unitID, attackerID, attackerTeam)
 	end
 end
 
@@ -323,6 +397,7 @@ function gadget:UnitEnteredLos(unitID, unitTeam, allyTeamID, unitDefID)
 			if not lastSpotted or (not isBuilding and frame - lastSpotted >= RESPOTTED_AFTER) then
 				recordUnitAs(view, "enemy_spotted", unitID)
 			end
+			CallAsTeam(view.access, EnemyMemory.See, view.seat.teamID, unitID)
 		end
 	end
 end

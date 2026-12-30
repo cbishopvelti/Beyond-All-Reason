@@ -96,34 +96,48 @@ local function describeUnits(rows, options)
 	local areas, isTruncated = gather(rows, UNIT_RADIUS, options)
 	for i, area in ipairs(areas) do
 		local entry = getCentre(area) ---@type table<string, any>
-		local units = {}
 		local health, healthRows = 0.0, 0
 		for _, row in ipairs(area) do
 			local name = row.name or UNKNOWN_UNIT
 			local isOrdered = options.isOwn and takesOrders(UnitDefNames[name].id)
+			local group = row.last_seen and "remembered" or "units"
 			if options.withIDs or isOrdered then
-				units[name] = units[name] or {}
-				table.insert(units[name], row.unit_id)
+				entry[group] = entry[group] or {}
+				entry[group][name] = entry[group][name] or {}
+				table.insert(entry[group][name], row.unit_id)
 			else
-				count(units, name)
+				entry[group] = count(entry[group], name)
 			end
 			if row.build_progress then
 				entry.unfinished = count(entry.unfinished, name)
-			elseif row.name then
+			elseif row.name and not row.last_seen then
 				health, healthRows = health + (row.health or 1), healthRows + 1
 				if isOrdered then
 					entry.orders = count(entry.orders, row.order or NO_ORDER)
 				end
 			end
 		end
-		entry.units = units
-		local meanHealth = healthRows > 0 and math.floor(health / healthRows * 100 + 0.5) / 100 or 1
-		if meanHealth < 1 then
-			entry.health = meanHealth
+		if healthRows > 0 and health / healthRows < 0.995 then
+			entry.health = math.floor(health / healthRows * 100 + 0.5) / 100
 		end
 		described[i] = entry
 	end
 	return described, isTruncated
+end
+
+---Where the armed buildings are that the team cannot see now, by type.
+---@param rows table[] as list_units gives them
+---@return table<string, { max_range: number, places: integer[][] }>? armed each place is x, z and last_seen
+local function describeArmed(rows)
+	local armed
+	for _, row in ipairs(rows) do
+		if row.last_seen and row.max_range then
+			armed = armed or {}
+			armed[row.name] = armed[row.name] or { max_range = row.max_range, places = {} }
+			table.insert(armed[row.name].places, { row.x, row.z, row.last_seen })
+		end
+	end
+	return armed
 end
 
 ---@param rows table[] as list_features gives them
@@ -140,18 +154,19 @@ local function describeFeatures(rows, options)
 		entry.energy = math.floor(sum(area, "energy") + 0.5)
 		local reach = 0.0
 		for _, row in ipairs(area) do
-			reach = math.max(reach, math.distance2d(row.x, row.z, entry.x, entry.z))
+			reach = math.max(reach, math.distance2dSquared(row.x, row.z, entry.x, entry.z))
 			if row.resurrectable then
 				entry.wrecks = count(entry.wrecks, row.resurrectable)
 			end
 		end
-		entry.radius = math.ceil(reach) + 1 -- an order for this circle takes in every feature
+		entry.radius = math.ceil(math.sqrt(reach)) + 1 -- an order for this circle takes in every feature
 		described[i] = entry
 	end
 	return described, isTruncated
 end
 
 return {
+	DescribeArmed = describeArmed,
 	DescribeUnits = describeUnits,
 	DescribeFeatures = describeFeatures,
 }

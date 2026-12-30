@@ -436,11 +436,10 @@ describe("MCP queries", function()
 
 			local map = queries.get_map(MY_TEAM, {})
 
-			assert.are.same({
-				{ x = 100, z = 100, occupied_by = "own" },
-				{ x = 500, z = 100, occupied_by = "enemy" },
-				{ x = 900, z = 100 },
-			}, map.metal_spots)
+			assert.are.same(
+				{ own = { { 100, 100 } }, enemy = { { 500, 100 } }, free = { { 900, 100 } } },
+				map.metal_spots
+			)
 			assert.is_true(map.water)
 			assert.is_nil(map.metal_map)
 		end)
@@ -477,7 +476,55 @@ describe("MCP queries", function()
 	end)
 
 	describe("list_units", function()
-		it("returns the player's own units by default, with their current order", function()
+		it("gathers own units into areas by default, with IDs for those that take orders", function()
+			addUnit(1, COMMANDER, MY_TEAM, { x = 100, health = 250 })
+			addUnit(2, TANK, MY_TEAM, { x = 200, queue = { { id = 10, params = { 1, 0, 1 } } } })
+			addUnit(3, SOLAR, MY_TEAM, { x = 300 })
+			addUnit(4, SOLAR, MY_TEAM, { x = 400, progress = 0.5 })
+			addUnit(5, LLT, MY_TEAM, { x = 1500 })
+
+			local result = queries.list_units(MY_TEAM, {})
+
+			assert.are.same({
+				{
+					x = 250,
+					z = 0,
+					units = { armcom = { 1 }, armstump = { 2 }, armsolar = 2 },
+					unfinished = { armsolar = 1 },
+					orders = { move = 1, none = 1 },
+					health = 0.83,
+				},
+				{ x = 1500, z = 0, units = { armllt = 1 } },
+			}, result.areas)
+			assert.are.equal(5, result.total)
+			assert.is_nil(result.truncated)
+		end)
+
+		it("gives the nearest areas first around a point, and says when there are more than the limit", function()
+			addUnit(1, LLT, MY_TEAM, { x = 1500 })
+			addUnit(2, LLT, MY_TEAM, { x = 1600 })
+			addUnit(3, LLT, MY_TEAM, { x = 0 })
+
+			local result = queries.list_units(MY_TEAM, { x = 0, z = 0, radius = 2000, limit = 1 })
+
+			assert.are.same({ { x = 0, z = 0, units = { armllt = 1 } } }, result.areas)
+			assert.are.equal(3, result.total)
+			assert.is_true(result.truncated)
+		end)
+
+		it("counts enemies, and gives their IDs when asked", function()
+			addUnit(1, TANK, ENEMY_TEAM)
+			addUnit(2, TANK, ENEMY_TEAM)
+			addUnit(3, TANK, ENEMY_TEAM, { radar = true })
+
+			local counted = queries.list_units(MY_TEAM, { scope = "enemy" })
+			local named = queries.list_units(MY_TEAM, { scope = "enemy", detail = "ids" })
+
+			assert.are.same({ { x = 0, z = 0, units = { armstump = 2, unknown = 1 } } }, counted.areas)
+			assert.are.same({ armstump = { 1, 2 }, unknown = { 3 } }, named.areas[1].units)
+		end)
+
+		it("returns a row for each of the player's own units when asked, with its current order", function()
 			addUnit(
 				1,
 				COMMANDER,
@@ -487,13 +534,14 @@ describe("MCP queries", function()
 			addUnit(2, LAB, MY_TEAM, { progress = 0.25, queue = { { id = -TANK, params = {} } } })
 			addUnit(3, TANK, ALLY_TEAM)
 
-			local result = queries.list_units(MY_TEAM, {})
+			local result = queries.list_units(MY_TEAM, { detail = "units" })
 
 			assert.are.same({ 1, 2 }, idsOf(result.units))
-			assert.is_near(10.13, result.units[1].x, 1e-3)
+			assert.are.equal(10, result.units[1].x)
 			assert.is_near(0.5, result.units[1].health, 1e-3)
 			assert.are.equal("build", result.units[1].order)
 			assert.is_nil(result.units[1].build_progress)
+			assert.is_nil(result.units[2].team_id)
 			assert.are.equal("produce", result.units[2].order)
 			assert.is_near(0.25, result.units[2].build_progress, 1e-3)
 		end)
@@ -502,9 +550,42 @@ describe("MCP queries", function()
 			addUnit(1, TANK, ENEMY_TEAM, { radar = true, x = 5, z = 6 })
 			addUnit(2, TANK, ENEMY_TEAM, { hidden = true })
 
-			local result = queries.list_units(MY_TEAM, { scope = "enemy" })
+			local result = queries.list_units(MY_TEAM, { scope = "enemy", detail = "units" })
 
 			assert.are.same({ { unit_id = 1, team_id = ENEMY_TEAM, x = 5, z = 6, radar = true } }, result.units)
+		end)
+
+		it("lists enemy buildings that were seen earlier, and filters them like the others", function()
+			env.GG.mcpEnemyMemory[MY_TEAM] = {
+				[7] = { unitID = 7, defID = LLT, x = 300, y = 0, z = 0, frame = 900 },
+				[8] = { unitID = 8, defID = SOLAR, x = 900, y = 0, z = 0, frame = 960 },
+			}
+			addUnit(7, LLT, ENEMY_TEAM, { hidden = true, x = 300 })
+			addUnit(1, TANK, ENEMY_TEAM, { x = 200 })
+
+			local near = queries.list_units(MY_TEAM, { scope = "enemy", x = 0, z = 0, radius = 500, detail = "units" })
+			assert.are.same({ 1, 7 }, idsOf(near.units))
+			assert.are.same({ unit_id = 7, name = "armllt", x = 300, z = 0, last_seen = 30 }, near.units[2])
+			local economy = queries.list_units(MY_TEAM, { scope = "enemy", kind = "economy", detail = "units" })
+			assert.are.same({ 8 }, idsOf(economy.units))
+			assert.are.same({}, queries.list_units(MY_TEAM, {}).areas)
+			assert.are.same({ armllt = 1, armsolar = 1 }, queries.get_summary(MY_TEAM).remembered_enemies)
+		end)
+
+		it("keeps the enemy buildings seen earlier apart, with the places of the armed ones", function()
+			env.UnitDefs[LLT].maxWeaponRange = 430
+			env.GG.mcpEnemyMemory[MY_TEAM] = {
+				[7] = { unitID = 7, defID = LLT, x = 300, y = 0, z = 0, frame = 900 },
+				[8] = { unitID = 8, defID = SOLAR, x = 400, y = 0, z = 0, frame = 960 },
+			}
+			addUnit(1, TANK, ENEMY_TEAM, { x = 200 })
+
+			local result = queries.list_units(MY_TEAM, { scope = "enemy" })
+
+			assert.are.same({
+				{ x = 300, z = 0, units = { armstump = 1 }, remembered = { armllt = 1, armsolar = 1 } },
+			}, result.areas)
+			assert.are.same({ armllt = { max_range = 430, places = { { 300, 0, 30 } } } }, result.remembered_armed)
 		end)
 
 		it("sorts by distance inside an area and reports what the limit cut off", function()
@@ -513,7 +594,7 @@ describe("MCP queries", function()
 			addUnit(3, TANK, MY_TEAM, { x = 50 })
 			addUnit(4, TANK, MY_TEAM, { x = 101 })
 
-			local result = queries.list_units(MY_TEAM, { x = 0, z = 0, radius = 100, limit = 2 })
+			local result = queries.list_units(MY_TEAM, { x = 0, z = 0, radius = 100, limit = 2, detail = "units" })
 
 			assert.are.same({ 2, 3 }, idsOf(result.units))
 			assert.are.equal(3, result.total)
@@ -532,15 +613,16 @@ describe("MCP queries", function()
 				building = { SHIELD },
 			}
 			for kind, unitIDs in pairs(expected) do
-				assert.are.same(unitIDs, idsOf(queries.list_units(MY_TEAM, { kind = kind }).units))
+				assert.are.same(unitIDs, idsOf(queries.list_units(MY_TEAM, { kind = kind, detail = "units" }).units))
 			end
-			assert.are.same({ LLT }, idsOf(queries.list_units(MY_TEAM, { name = "armllt" }).units))
+			assert.are.same({ LLT }, idsOf(queries.list_units(MY_TEAM, { name = "armllt", detail = "units" }).units))
 		end)
 
 		it("explains params it cannot use", function()
 			for _, params in ipairs({
 				{ scope = "everyone" },
 				{ kind = "tank" },
+				{ detail = "everything" },
 				{ name = "nosuchunit" },
 				{ x = 1, z = 1 },
 				{ limit = 0 },
@@ -582,6 +664,7 @@ describe("MCP queries", function()
 			for i, unitDefID in ipairs({ TANK, TANK, COMMANDER, TANK }) do
 				queue[i] = { id = -unitDefID, params = {} }
 			end
+			queue[5] = { id = 0, params = {} } -- the engine's trace of a unit taken off the queue
 			addUnit(1, LAB, MY_TEAM, { queue = queue })
 
 			assert.are.same({
@@ -731,11 +814,25 @@ describe("MCP queries", function()
 		end)
 	end)
 
-	it("list_features returns what can be reclaimed or resurrected", function()
+	it("list_features gathers wrecks into areas that an order can take in", function()
+		features[1] = { x = 90, z = 0, metal = 120, energy = 0, unit = "armstump" }
+		features[2] = { x = 10, z = 0, metal = 0, energy = 250 }
+		features[3] = { x = 1000, z = 0, metal = 5, energy = 0 }
+
+		local result = queries.list_features(MY_TEAM, {})
+
+		assert.are.same({
+			{ x = 50, z = 0, radius = 41, count = 2, metal = 120, energy = 250, wrecks = { armstump = 1 } },
+			{ x = 1000, z = 0, radius = 1, count = 1, metal = 5, energy = 0 },
+		}, result.areas)
+		assert.are.equal(3, result.total)
+	end)
+
+	it("list_features returns each one that can be reclaimed or resurrected when asked", function()
 		features[1] = { x = 90, z = 0, metal = 120, energy = 0, unit = "armstump" }
 		features[2] = { x = 10, z = 0, metal = 0, energy = 250 }
 		features[3] = { x = 20, z = 0, metal = 0, energy = 0 }
-		local result = queries.list_features(MY_TEAM, { x = 0, z = 0, radius = 100 })
+		local result = queries.list_features(MY_TEAM, { x = 0, z = 0, radius = 100, detail = "features" })
 
 		assert.are.same({
 			{ feature_id = 2, name = "armstump_dead", x = 10, z = 0, metal = 0, energy = 250 },

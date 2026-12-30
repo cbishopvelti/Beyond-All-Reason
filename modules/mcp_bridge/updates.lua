@@ -2,6 +2,7 @@
 
 local MAX_EVENTS = 200
 local MERGE_CELL_SIZE = 512 -- elmos
+local MAX_ATTACKERS = 10
 
 local EVENT_NAMES = {
 	game_start = true,
@@ -116,15 +117,40 @@ local function mergeKey(event)
 	return MERGED_BY_AREA_AND_NAME[name] and (key .. ":" .. tostring(event.name)) or key
 end
 
----@param event table `event`, plus the fields the protocol lists for it; `name` for under_attack too
+---Adds who did it to an event, which may stand for several hits.
+---@param event table
+---@param attacker table empty for one that the team does not know
+local function addAttacker(event, attacker)
+	if not attacker.unit_id then
+		event.unknown_attacker = true
+		return
+	end
+	event.attackers = event.attackers or {}
+	for _, earlier in ipairs(event.attackers) do
+		if earlier.unit_id == attacker.unit_id then
+			return
+		end
+	end
+	if #event.attackers < MAX_ATTACKERS then
+		event.attackers[#event.attackers + 1] = attacker
+	end
+end
+
+---@param event table `event`, plus the fields the protocol lists for it; `name` for under_attack too, and one
+--- `attacker` for `attackers`
 ---@param frame integer
 function Updates:record(event, frame)
 	if self.wakes[event.event] then
 		self.wakePending = true
 	end
 
+	local attacker = event.attacker
+	event.attacker = nil
 	local key = mergeKey(event)
 	local earlier = key and self.mergeable[key]
+	if attacker then
+		addAttacker(earlier or event, attacker)
+	end
 	if earlier then
 		earlier.count = earlier.count + 1
 		if earlier.names and not table.contains(earlier.names, event.name) then

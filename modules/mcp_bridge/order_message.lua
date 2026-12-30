@@ -2,7 +2,7 @@
 -- nothing.
 
 local PREFIX = "mcp_order|"
-local OPTION_NAMES = { shift = true, ctrl = true }
+local OPTION_NAMES = { shift = true, ctrl = true, alt = true }
 
 ---@param text string numbers separated by commas
 ---@return number[]? numbers nil when one of them is not a finite number
