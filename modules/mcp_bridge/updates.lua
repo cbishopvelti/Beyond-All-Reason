@@ -17,9 +17,13 @@ local EVENT_NAMES = {
 	enemy_destroyed = true,
 	resource_low = true,
 	resource_full = true,
+	standing_order_fired = true,
+	standing_order_ended = true,
+	group_empty = true,
 }
 
 local MERGED_BY_AREA = { under_attack = true }
+local MERGED_BY_ORDER = { standing_order_fired = true }
 local MERGED_BY_AREA_AND_NAME = { unit_destroyed = true, enemy_spotted = true, enemy_destroyed = true }
 
 -- Fractions of storage. A state ends further out than it begins, so a level on the edge is reported once.
@@ -61,7 +65,16 @@ function Updates.new(callbacks)
 	}, Updates)
 	self:clear()
 	self:configure({
-		wake_on = { "game_start", "game_over", "under_attack", "unit_idle", "unit_destroyed", "factory_blocked" },
+		wake_on = {
+			"game_start",
+			"game_over",
+			"under_attack",
+			"unit_idle",
+			"unit_destroyed",
+			"factory_blocked",
+			"standing_order_ended",
+			"group_empty",
+		},
 	})
 	return self
 end
@@ -114,6 +127,9 @@ end
 
 local function mergeKey(event)
 	local name = event.event
+	if MERGED_BY_ORDER[name] then
+		return name .. ":" .. event.order .. ":" .. event.group
+	end
 	if not MERGED_BY_AREA[name] and not MERGED_BY_AREA_AND_NAME[name] then
 		return
 	end
@@ -142,7 +158,7 @@ local function addAttacker(event, attacker)
 	end
 end
 
----@param event table `event`, plus the fields the protocol lists for it; `name` for under_attack too, and one
+---@param event table `event`, plus the fields the protocol lists for it; `name` instead of `names`, and one
 --- `attacker` for `attackers`
 ---@param frame integer
 ---@param isMinor boolean? for an attack on a building that matters little
@@ -175,7 +191,7 @@ function Updates:record(event, frame, isMinor)
 	if key then
 		event.count = 1
 		self.mergeable[key] = event
-		if MERGED_BY_AREA[event.event] then
+		if MERGED_BY_AREA[event.event] or MERGED_BY_ORDER[event.event] then
 			event.names = { event.name }
 			event.name = nil
 		end

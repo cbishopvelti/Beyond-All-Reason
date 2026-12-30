@@ -14,6 +14,7 @@ end
 
 local OrderMessage = require("modules/mcp_bridge/order_message")
 local Teams = require("modules/mcp_bridge/teams")
+local isStateCommand = require("common/stateCommandIDs")
 
 if gadgetHandler:IsSyncedCode() then
 	---@param unitID UnitID
@@ -54,6 +55,7 @@ end
 
 local EnemyMemory = require("modules/mcp_bridge/enemy_memory")
 local FactoryExits = require("modules/mcp_bridge/factory_exits")
+local Groups = require("modules/mcp_bridge/groups")
 local Orders = require("modules/mcp_bridge/orders")
 local Queries = require("modules/mcp_bridge/queries")
 local UnitIdleStates = require("modules/unit_idle_states")
@@ -83,6 +85,8 @@ local EVENT_CALLINS = {
 	"GameOver",
 	"TeamDied",
 	"UnitFinished",
+	"UnitFromFactory",
+	"UnitCommand",
 	"UnitDestroyed",
 	"UnitDamaged",
 	"UnitEnteredLos",
@@ -94,12 +98,15 @@ local EVENT_CALLINS = {
 ---@field access table what CallAsTeam grants
 ---@field updates McpUpdates
 ---@field factoryExits McpFactoryExits
+---@field groups McpGroups
 ---@field wasIdle table<UnitID, boolean>
 ---@field lastSpotted table<UnitID, integer> frame at which an enemy last came into sight
 ---@field isGameOverSent boolean
 
 local views = {} ---@type table<TeamID, McpTeamView>
 local isRecording = false
+-- LuaUI and its seats come back after a reload, and nobody would tell the clients that their groups are gone.
+local groupsBeforeReload = {} ---@type table<TeamID, McpGroups>
 
 local workerDefIDs = {} ---@type UnitDefID[] builders and factories
 for unitDefID in pairs(UnitDefs) do
@@ -111,6 +118,17 @@ end
 local function isIdle(unitID)
 	local unitDefID = Spring.GetUnitDefID(unitID)
 	return unitDefID ~= nil and not Spring.GetUnitIsDead(unitID) and UnitIdleStates.IsIdle(unitID, unitDefID)
+end
+
+---@param teamID TeamID
+---@param groups McpGroups
+---@return table
+local function getSummary(teamID, groups)
+	local summary = Queries.get_summary(teamID, {}) --[[@as table]]
+	summary.idle_builders = table.filterArray(summary.idle_builders, function(unitID)
+		return not groups:isStandingBy(unitID)
+	end)
+	return summary
 end
 
 ---@param teamID TeamID
@@ -134,11 +152,21 @@ end
 ---@return McpTeamView
 local function newView(seat)
 	local teamID = seat.teamID
-	local updates = Updates.new({
-		getSummary = function()
-			return Queries.get_summary(teamID, {})
-		end,
+	local updates ---@type McpUpdates
+	local groups = groupsBeforeReload[teamID] or Groups.new(teamID)
+	groups:connect({
 		isIdle = isIdle,
+		record = function(event)
+			updates:record(event, Spring.GetGameFrame())
+		end,
+	})
+	updates = Updates.new({
+		getSummary = function()
+			return getSummary(teamID, groups)
+		end,
+		isIdle = function(unitID)
+			return isIdle(unitID) and not groups:isStandingBy(unitID)
+		end,
 		send = function(message)
 			Script.LuaUI.McpDeliver(seat.clientID, message, seat.seatID)
 		end,
@@ -152,6 +180,7 @@ local function newView(seat)
 		access = access,
 		updates = updates,
 		factoryExits = FactoryExits.new(),
+		groups = groups,
 		wasIdle = {},
 		lastSpotted = {},
 		isGameOverSent = false,
@@ -170,6 +199,7 @@ local function followSeats(seats)
 		end
 	end
 	views = current
+	groupsBeforeReload = {}
 
 	local shouldRecord = next(views) ~= nil
 	if shouldRecord ~= isRecording then
@@ -189,6 +219,22 @@ for _, source in ipairs({ Queries, Orders }) do
 	for name, method in pairs(source) do
 		methods[name] = method
 	end
+end
+
+function methods.get_summary(teamID)
+	return getSummary(teamID, views[teamID].groups)
+end
+
+function methods.give_orders(teamID, params)
+	return Orders.give_orders(teamID, params, views[teamID].groups)
+end
+
+function methods.set_group(teamID, params)
+	return views[teamID].groups:set(params)
+end
+
+function methods.list_groups(teamID, params)
+	return views[teamID].groups:list(params)
 end
 
 function methods.set_updates(teamID, params)
@@ -279,7 +325,7 @@ end
 local function recordNewlyIdle(view)
 	local idle = {}
 	for _, unitID in ipairs(Spring.GetTeamUnitsByDefs(view.seat.teamID, workerDefIDs)) do
-		if isIdle(unitID) then
+		if isIdle(unitID) and not view.groups:isStandingBy(unitID) then
 			idle[unitID] = true
 			if not view.wasIdle[unitID] then
 				recordUnit(view, "unit_idle", unitID)
@@ -317,6 +363,7 @@ local function follow(view, frame)
 			view.updates:checkResource(resource, current, storage, frame)
 		end
 	end
+	view.groups:tick()
 	recordNewlyIdle(view)
 	recordBlockedFactories(view, frame)
 	view.updates:tick(frame)
@@ -348,6 +395,7 @@ local function recordHitAs(view, name, unitID, attackerID, attackerTeam)
 end
 
 function gadget:Initialize()
+	gadgetHandler:RegisterUnitCommand(CMD.ANY)
 	for _, name in ipairs(EVENT_CALLINS) do
 		gadgetHandler:RemoveCallIn(name)
 	end
@@ -357,7 +405,11 @@ function gadget:Update()
 	-- the widget comes and goes; without it nobody has a seat
 	if not Script.LuaUI("McpTake") then
 		if isRecording then
+			local groups = table.map(views, function(view)
+				return view.groups
+			end)
 			followSeats({})
+			groupsBeforeReload = groups
 		end
 		return
 	end
@@ -401,7 +453,26 @@ function gadget:UnitFinished(unitID, _, unitTeam)
 	end
 end
 
+function gadget:UnitFromFactory(unitID, unitDefID, unitTeam, factoryID)
+	if views[unitTeam] then
+		views[unitTeam].groups:onProduced(unitID, unitDefID, factoryID)
+	end
+end
+
+function gadget:UnitCommand(unitID, _, unitTeam, commandID, _, _, _, _, _, isFromLua)
+	-- Synced Lua gives the orders of clients and of groups. The engine calls a person's order synced too.
+	if views[unitTeam] and not isFromLua and not isStateCommand[commandID] and commandID ~= CMD.WAIT then
+		views[unitTeam].groups:onDirectOrder({ unitID })
+	end
+end
+
 function gadget:UnitDestroyed(unitID, _, unitTeam, attackerID, _, attackerTeam, weaponDefID)
+	if views[unitTeam] then
+		local view = views[unitTeam]
+		-- what an enemy destroyed was not removed on purpose, whatever the engine calls it
+		local isByEnemy = attackerTeam ~= nil and isEnemy(view, attackerTeam)
+		CallAsTeam(view.access, view.groups.onDestroyed, view.groups, unitID, not isByEnemy and weaponDefID or nil)
+	end
 	for teamID, view in pairs(views) do
 		if teamID == unitTeam then
 			if not PLANNED_DEATHS[weaponDefID] or (attackerTeam and isEnemy(view, attackerTeam)) then

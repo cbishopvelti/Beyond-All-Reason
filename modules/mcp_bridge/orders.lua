@@ -395,26 +395,48 @@ end
 
 ---@param teamID TeamID
 ---@param order any
+---@param groups McpGroups
 ---@return table result
-local function giveOrder(teamID, order)
+local function giveOrder(teamID, order, groups)
 	if type(order) ~= "table" then
 		return { ok = false, error = "An order must be an object" }
 	end
-	local unitIDs, skipped = readUnits(teamID, order)
-	if not unitIDs then
-		return { ok = false, error = skipped }
+	local unitIDs, skipped, retreating
+	if order.group ~= nil then
+		if order.unit_ids ~= nil then
+			return { ok = false, error = "Give group or unit_ids, not both" }
+		end
+		unitIDs, retreating = groups:getOrderable(order.group)
+		if not unitIDs then
+			return { ok = false, error = retreating }
+		end
+	else
+		unitIDs, skipped = readUnits(teamID, order)
+		if not unitIDs then
+			return { ok = false, error = skipped }
+		end
 	end
 	local unitCount, err = giveToUnits(teamID, order, unitIDs)
-	return { ok = unitCount ~= nil, units = unitCount, error = err, skipped = skipped[1] and skipped or nil }
+	if unitCount and not (COMMANDS[order.command] or {}).isState then
+		groups:onDirectOrder(unitIDs)
+	end
+	return {
+		ok = unitCount ~= nil,
+		units = unitCount,
+		error = err,
+		skipped = skipped and skipped[1] and skipped or nil,
+		retreating = retreating and retreating > 0 and retreating or nil,
+	}
 end
 
 local Orders = {}
 
 ---@param teamID TeamID
 ---@param params table
+---@param groups McpGroups
 ---@return table? result
 ---@return string? err
-function Orders.give_orders(teamID, params)
+function Orders.give_orders(teamID, params, groups)
 	local orders = params.orders
 	if type(orders) ~= "table" or #orders == 0 or #orders > MAX_ORDERS then
 		return nil, "orders must be a list of 1 to " .. MAX_ORDERS .. " orders"
@@ -424,7 +446,7 @@ function Orders.give_orders(teamID, params)
 	end
 	local results = {}
 	for i = 1, #orders do
-		results[i] = giveOrder(teamID, orders[i])
+		results[i] = giveOrder(teamID, orders[i], groups)
 	end
 	return { results = results }
 end

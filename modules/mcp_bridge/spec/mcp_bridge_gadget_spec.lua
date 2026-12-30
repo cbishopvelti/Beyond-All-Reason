@@ -2,6 +2,7 @@ local SpecEnv = VFS.Include("spec/support/spec_env.lua")
 
 local HUMAN_TEAM, RED, BLUE, GAIA = 0, 1, 2, 3
 local BUILDER, TANK, TURRET, FACTORY = 1, 2, 3, 4
+local FIRE_STATE = 45
 local DEATHS = { Reclaimed = -11, ConstructionDecay = -12, FactoryCancel = -13, KilledByLua = -14, SelfD = -15 }
 
 describe("MCP Bridge gadget", function()
@@ -17,6 +18,7 @@ describe("MCP Bridge gadget", function()
 	local frame ---@type integer
 	local players ---@type table<integer, { spectator: boolean, team: integer }>
 	local env ---@type table
+	local registered ---@type integer? which commands UnitCommand hears of
 
 	local function start(isSynced)
 		gadget, callins = {}, {}
@@ -25,6 +27,9 @@ describe("MCP Bridge gadget", function()
 			gadgetHandler = {
 				IsSyncedCode = function()
 					return isSynced
+				end,
+				RegisterUnitCommand = function(_, commandID)
+					registered = commandID
 				end,
 				RemoveCallIn = function(_, name)
 					callins[name] = false
@@ -56,8 +61,8 @@ describe("MCP Bridge gadget", function()
 					end,
 				}),
 			},
-			CMD = { WAIT = 5 },
-			Game = { gameSpeed = 30, squareSize = 8, envDamageTypes = DEATHS },
+			CMD = { WAIT = 5, ANY = 0xF00D },
+			Game = { gameSpeed = 30, squareSize = 8, envDamageTypes = DEATHS, mapSizeX = 100, mapSizeZ = 100 },
 			UnitDefs = {
 				[BUILDER] = { name = "armck" },
 				[TANK] = { name = "armstump", speed = 80 },
@@ -67,7 +72,7 @@ describe("MCP Bridge gadget", function()
 			includes = {
 				["modules/mcp_bridge/queries.lua"] = {
 					get_summary = function(teamID)
-						return { team_id = teamID, readAs = readAs }
+						return { team_id = teamID, readAs = readAs, idle_builders = { 11 } }
 					end,
 					fail = function()
 						return nil, "Not visible"
@@ -79,12 +84,15 @@ describe("MCP Bridge gadget", function()
 				["modules/mcp_bridge/orders.lua"] = {},
 				["modules/mcp_bridge/unit_kinds.lua"] = {
 					GetKind = function(unitDefID)
-						return unitDefID == FACTORY and "factory" or "combat"
+						return ({ [BUILDER] = "builder", [FACTORY] = "factory" })[unitDefID] or "combat"
 					end,
 					NeedsOrders = function(unitDefID)
 						return unitDefID == BUILDER
 					end,
 				},
+				["common/stateCommandIDs.lua"] = { [FIRE_STATE] = true },
+				["modules/mcp_bridge/order_names.lua"] = { GetCurrent = function() end },
+				["modules/mcp_bridge/build_sites.lua"] = {},
 				["modules/unit_idle_states.lua"] = {
 					IsIdle = function(unitID)
 						return idle[unitID] == true
@@ -217,7 +225,7 @@ describe("MCP Bridge gadget", function()
 				requests[id] = { clientID = 52, teamID = BLUE, id = id, method = method, params = {} }
 			end
 			gadget:Update()
-			local summary = { team_id = BLUE, readAs = BLUE }
+			local summary = { team_id = BLUE, readAs = BLUE, idle_builders = { 11 } }
 			assert.same({
 				clientID = 52,
 				message = { type = "response", id = 1, ok = true, result = summary },
@@ -359,6 +367,51 @@ describe("MCP Bridge gadget", function()
 			local events = eventsByClient()
 			assert.same({ "unit_idle" }, events[51])
 			assert.same({}, events[52])
+		end)
+
+		describe("with groups", function()
+			local function call(method, params)
+				requests = { { clientID = 51, teamID = RED, id = 1, method = method, params = params or {} } }
+				gadget:Update()
+				return table.remove(delivered).message
+			end
+
+			before_each(function()
+				start(false)
+				gadget:Update()
+				env.Spring.GetUnitIsBeingBuilt = function()
+					return false
+				end
+				env.Spring.GetUnitHealth = function()
+					return 1, 1
+				end
+				idle[11] = true
+				local defend = { x = 10, z = 20, radius = 50 }
+				local response = call("set_group", { group = "guard", add = { 11 }, defend = defend })
+				assert(response.ok, response.error)
+			end)
+
+			it("does not call a unit idle that waits for its group, until a person orders it", function()
+				assert.equal(0xF00D, registered)
+				assert.same({}, call("get_summary").result.idle_builders)
+				gadget:UnitCommand(11, BUILDER, RED, 10, {}, {}, 1, -1, true, true)
+				gadget:UnitCommand(11, BUILDER, RED, FIRE_STATE, {}, {}, 1, 0, true, false)
+				assert.same({}, call("get_summary").result.idle_builders)
+				gadget:UnitCommand(11, BUILDER, RED, 10, {}, {}, 1, 0, true, false)
+				assert.same({ 11 }, call("get_summary").result.idle_builders)
+			end)
+
+			it("keeps the groups while LuaUI reloads, but not for a new seat", function()
+				local reloaded = seats
+				seats = nil
+				gadget:Update()
+				seats = reloaded
+				gadget:Update()
+				assert.equal("guard", call("list_groups").result.groups[1].group)
+				seats = { { seatID = 3, teamID = RED, clientID = 51 } }
+				gadget:Update()
+				assert.same({}, call("list_groups").result.groups)
+			end)
 		end)
 
 		it("starts afresh for a new seat on the same team", function()

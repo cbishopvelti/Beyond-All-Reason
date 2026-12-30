@@ -91,6 +91,22 @@ describe("MCP bridge updates", function()
 		assert.same({ "armpw", "armck" }, events[1].names)
 	end)
 
+	it("merges what a group does by a standing order until it is sent", function()
+		for _, name in ipairs({ "armstump", "armbull", "armstump" }) do
+			updates:record(
+				{ event = "standing_order_fired", group = "army", order = "retreat", name = name, x = 1, z = 1 },
+				15
+			)
+		end
+		updates:record({ event = "standing_order_fired", group = "raid", order = "retreat", name = "armpw" }, 15)
+		updates:record({ event = "standing_order_ended", group = "army", order = "rebuild", reason = "Done" }, 15)
+		runTo(10)
+		local events = sent[1].events
+		assert.equal(3, #events)
+		assert.equal(3, events[1].count)
+		assert.same({ "armstump", "armbull" }, events[1].names)
+	end)
+
 	it("lists each known attacker once, and says when there were others", function()
 		for i, attacker in ipairs({ { unit_id = 8, name = "corllt" }, { unit_id = 8, name = "corllt" }, {} }) do
 			updates:record({ event = "under_attack", name = "armpw", x = 10, z = 10, attacker = attacker }, i)
