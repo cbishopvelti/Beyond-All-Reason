@@ -38,7 +38,8 @@ CHAT_INSTRUCTIONS = (
     """\
 Every chat is a player of its own, and never more than one. Call join once in this chat, before any other tool, and pass \
 the `player` it returns to all of them. The lobby shows the user a code for each team. Pass it to join, and that team is yours. \
-Without a code, ask the user for one. Then do as the `instructions` in its result say. You only hear of the game while \
+Without a code, ask the user for one. Then do what `tell_user` in its result says, and as the \
+`instructions` there say. If it has a `problem`, tell the user. You only hear of the game while \
 you wait in wait_for_update, and with the result of any other tool.
 
 """
@@ -51,7 +52,8 @@ class Join(Params):
     """Enter the game as a player of your own. Call this once in every chat, before the other tools.
 
     Returns your `player`, which every other tool needs. Use only the one from this chat; others belong to other chats.
-    A chat is one player at most. After joining, follow the `instructions` in the result.
+    A chat is one player at most. First tell the user what came of it, as `tell_user` in the result says. Then follow the
+    `instructions` there.
     """
 
     name: Annotated[

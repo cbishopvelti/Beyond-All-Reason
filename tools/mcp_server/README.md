@@ -85,8 +85,9 @@ each AI have separate instructions, and "Save for all AIs" gives every AI the sa
 when the match starts, and when you change them before that. Your own and those for all AIs are kept for later matches;
 those for one AI go when it is removed.
 
-Sessions that are connected without a code are listed by name in "AI help" and in the Choose AI window, and you can pick
-them there. An AI has one place at most, so a session that helps you cannot also play a team of its own.
+The chat also tells you itself, as soon as it has joined, which player or AI it is connected to. If the window says that a
+chat is connected without the code, paste the message in that chat. A server from before there were codes takes none:
+restart the MCP client then.
 
 A session is told as soon as it gets a team, and when you move it or remove it. It hears that while it waits in
 `wait_for_update`, or else with its next tool call.

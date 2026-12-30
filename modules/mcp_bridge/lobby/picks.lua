@@ -1,4 +1,4 @@
--- Which client the player picked for which team, in the battle of the lobby's skirmish. One client has one team at most.
+-- Which client has which team by its code, in the battle of the lobby's skirmish. One client has one team at most.
 
 local MCP_AI = "MCPAI"
 local ANY_NAME = "AI over MCP"
@@ -7,9 +7,7 @@ local IN_LOBBY = "The match has not started, and you have no team yet. "
 local Picks = {}
 
 ---@class McpHelper who plays the player's own team together with the player
----@field mode "code"|"client"|"nobody" whoever joins with a code, or a client picked by name
----@field clientKey string? the code or the client's own key
----@field name string? for `client`
+---@field clientKey string? the code for it, or nil if the player wants nobody
 
 ---@class McpPick
 ---@field role "ai"|"helper"
@@ -77,10 +75,11 @@ end
 ---Gives a code to each AI over MCP that has none. "Clone AI" in the lobby copies the client too, so clones also get one.
 ---@param lobby table
 ---@param newCode fun(): string
-function Picks.GiveCodes(lobby, newCode)
+---@param isCode fun(clientKey: string?): boolean
+function Picks.GiveCodes(lobby, newCode, isCode)
 	for _, aiName in ipairs(lobby.battleAis) do
 		local status = lobby:GetUserBattleStatus(aiName)
-		if status and status.aiLib == MCP_AI and not Picks.GetKey(lobby, aiName) then
+		if status and status.aiLib == MCP_AI and not isCode(Picks.GetKey(lobby, aiName)) then
 			Picks.SetKey(lobby, aiName, newCode())
 		end
 	end
@@ -182,8 +181,7 @@ function Picks.Explain(pick, code)
 			)
 	elseif not pick then
 		return IN_LOBBY
-			.. "Ask the player for the code that the lobby shows beside their name or their AI, and join again with it. "
-			.. "They can also pick you by name there."
+			.. "Ask the player for the code that the lobby shows beside their name or their AI, and join again with it."
 	end
 	local task = pick.role == "helper" and "to help with their own team" or 'to play as "' .. pick.name .. '"'
 	return ("The player picked you %s, on Team %d. The match has not started."):format(task, pick.team)
@@ -192,10 +190,7 @@ end
 ---@param helper McpHelper
 ---@return string? value of the mod option by which the match knows
 function Picks.GetModOption(helper)
-	if helper.mode == "nobody" then
-		return "none"
-	end
-	return helper.clientKey
+	return helper.clientKey or "none"
 end
 
 return Picks

@@ -61,10 +61,10 @@ team whose client leaves stands idle until another takes it.
 
 The lobby add-on listens on the same port while no match runs, and greets clients as a match does, with a `seat` that has
 no team. It gives the player and each AI over MCP a code of their own, of four digits, shown on their rows. A
-client that joins with a code sends it as its `client_key`, so the code alone says which team is its. The add-on also
-lists the clients that are connected in the lobby's Choose AI window, where the player can pick one by name.
+client that joins with a code sends it as its `client_key`, so the code alone says which team is its. A
+client without one gets no place in the lobby, and is told to ask the player for a code.
 
-An AI over MCP is an `MCPAI` with the option `mcp_client`, which holds the code, or the `client_key` of the client picked;
+An AI over MCP is an `MCPAI` with the option `mcp_client`, which holds the code;
 the match reads it with `Spring.GetAIInfo`. As the match starts, the one for the player's own team goes into the option
 `mcp_player_client`, which is `none` if the player wants no help. It is no option for players to set, so `modoptions.lua`
 does not list it. In the match, the panel shows the codes of the teams that nobody plays, and they still work.

@@ -439,108 +439,67 @@ describe("MCP AI List, the lobby add-on", function()
 		assert.are.same({}, read(1))
 	end)
 
-	it("lists the clients that are connected, also those that come while it is open", function()
+	it("offers one AI over MCP in the list, and always with a code, whoever is connected", function()
+		connect(1, "Claude", "abc")
 		openAiList(1)
-		connect(1, "claude-code", "abc")
-		connect(2, "claude-code", "def")
-		assert.are.equal("claude-code (MCP)", rows["mcp:abc"].caption)
-		assert.are.equal("claude-code 2 (MCP)", rows["mcp:def"].caption)
-		assert.is_true(window:ItemInFilter("mcp:abc"))
-		listener.onClose(1)
-		assert.is_false(window:ItemInFilter("mcp:abc"))
+		openAiList(1)
+		assert.are.same({ "mcp:any" }, table.sortedKeys(rows))
 		assert.is_true(window:ItemInFilter("mcp:any"))
 		assert.is_true(window:ItemInFilter("SimpleAI"))
+		click("mcp:any")
+		local text = readDialog()
+		assert.is_truthy(text:find("Code: " .. getCode("AI over MCP (1)"), 1, true))
+		assert.is_truthy(text:find('"Claude" is connected, but not with this code', 1, true))
+		listener.onClose(1)
+		assert.is_truthy(readDialog():find("Waiting for a chat", 1, true))
 	end)
 
-	it("tells a client when it is picked, moved and removed", function()
-		connect(1, "red", "abc")
-		read(1)
+	it("tells a client when it gets an AI, and when that is moved and removed", function()
 		openAiList(1)
-		click("mcp:abc")
-		local seat = read(1)[1]
+		click("mcp:any")
+		connect(1, "red", getCode("AI over MCP (1)"))
+		local seat = read(1)[2]
 		assert.is_truthy(seat.lobby.instructions:find("play to win", 1, true))
 		seat.lobby.instructions = nil
-		assert.is_truthy(seat.reason:find('to play as "red (1)", on Team 2', 1, true))
+		assert.is_truthy(seat.reason:find('to play as "AI over MCP (1)", on Team 2', 1, true))
 		assert.are.same({
 			role = "ai",
-			name = "red (1)",
+			name = "AI over MCP (1)",
 			team = 2,
 			faction = "Cortex",
 			map = "Isthmus",
 			players = {
 				{ name = "Chris", team = 1, faction = "Armada", is_ai = false },
-				{ name = "red (1)", team = 2, faction = "Cortex", is_ai = true },
+				{ name = "AI over MCP (1)", team = 2, faction = "Cortex", is_ai = true },
 			},
 		}, seat.lobby)
 
-		lobby.statuses["red (1)"].allyNumber = 0
+		lobby.statuses["AI over MCP (1)"].allyNumber = 0
 		assert.are.equal(1, read(1)[1].lobby.team)
-		lobby:RemoveAi("red (1)")
+		lobby:RemoveAi("AI over MCP (1)")
 		assert.is_nil(read(1)[1].lobby)
 	end)
 
-	it("gives a client one team at most", function()
-		connect(1, "red", "abc")
-		connect(2, "blue", "def")
-		openAiList(1)
-		click("mcp:abc")
-		click("mcp:abc")
-		assert.are.same({ "red (1)" }, lobby.battleAis)
-		openAiList(1)
-		assert.are.equal("red (plays on Team 2)", rows["mcp:abc"].caption)
-
-		choose("red (plays on Team 2)")
-		assert.is_truthy(getOwnCode())
-		choose("blue")
-		assert.are.equal("AI help: blue", selector.caption)
-		openAiList(1)
-		assert.are.equal("blue (helps you)", rows["mcp:def"].caption)
-		click("mcp:def")
-		assert.are.same({ "red (1)" }, lobby.battleAis)
-	end)
-
-	it("takes the client from a clone of its AI", function()
-		connect(1, "red", "abc")
-		openAiList(1)
-		click("mcp:abc")
-		lobby:AddAi("red (2)", "MCPAI", 1, nil, lobby.statuses["red (1)"].aiOptions, { side = 1 })
-		widget:Update()
-		assert.are.same({ "red (1)", "AI over MCP (1)" }, lobby.battleAis)
-		assert.are.equal(4, #getCode("AI over MCP (1)"))
-		assert.are.equal(1, lobby.statuses["AI over MCP (1)"].allyNumber)
+	it("gives a new code to an AI from a preset that was picked by name", function()
+		lobby:AddAi("red (1)", "MCPAI", 1, nil, { mcp_client = "9f3a5c7e9f3a5c7e" })
+		assert.are.equal(4, #getCode("red (1)"))
 	end)
 
 	describe("the selector on the player's row", function()
-		it("picks the client that helps the player, and tells it and the match", function()
-			connect(1, "red", "abc")
-			read(1)
-			choose("red")
-			local pick = read(1)[1].lobby
-			assert.are.equal("helper", pick.role)
-			assert.are.equal("Chris", pick.name)
-			lobbyListeners.OnBattleAboutToStart()
-			assert.are.equal("abc", lobby.modoptions.mcp_player_client)
-		end)
-
-		it("says when the client has gone, and gives the player to no other", function()
-			connect(1, "red", "abc")
-			choose("red")
-			assert.are.equal("AI help: red", selector.caption)
-			listener.onClose(1)
-			widget:Update()
-			assert.are.equal("AI help: red (offline)", selector.caption)
-
+		it("leaves the player to nobody if they want so, until they connect a chat", function()
 			choose("Nobody")
-			connect(2, "blue", "def", true) -- asks to help
-			widget:Update()
 			assert.are.equal("AI help: nobody", selector.caption)
+			connect(1, "blue", "def", true) -- asks to help
+			assert.is_nil(read(1)[2].lobby)
 			lobbyListeners.OnBattleAboutToStart()
 			assert.are.equal("none", lobby.modoptions.mcp_player_client)
+			widget:ActivateMenu()
+			choose("Connect a chat...")
+			assert.are.equal(4, #getOwnCode())
 		end)
 
 		it("is gone while the player spectates, who then has no team to share", function()
-			connect(1, "red", "abc")
-			choose("red")
+			connect(1, "red", getOwnCode())
 			lobby.statuses.Chris.isSpectator = true
 			read(1)
 			assert.is_nil(selector)

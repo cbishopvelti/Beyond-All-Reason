@@ -330,6 +330,7 @@ def test_a_seat_carries_the_instructions():
         async with match() as (_, player, client):
             await player.send(seat(2) | {"role": "helper", "instructions": "Only scout."})
             told_seat = (await call(client, "wait_for_update"))["seat"]
+            assert "help the user with their own player" in told_seat.pop("tell_user")
             assert told_seat == told(2) | {"role": "helper", "instructions": "Only scout."}
 
     asyncio.run(scenario())
@@ -390,14 +391,17 @@ def test_the_llm_hears_at_once_what_the_player_picks_in_the_lobby():
             player = await game.join()
             waiting = asyncio.create_task(call(client, "wait_for_update"))
             await player.send(in_lobby("Picked.", team=2, players=1))
-            assert (await waiting)["seat"] == {"status": "Picked.", "lobby": in_lobby("", 2, 1)["lobby"]}
+            first = (await waiting)["seat"]
+            assert "connected in the lobby" in first.pop("tell_user")
+            assert first == {"status": "Picked.", "lobby": in_lobby("", 2, 1)["lobby"]}
             assert await call(client, "get_summary") == "Picked."
 
             # Another player in the lobby is no news, and another team is.
             await player.send(in_lobby("Picked.", team=2, players=2))
             assert (await call(client, "wait_for_update", timeout_seconds=0.1))["timed_out"]
             await player.send(in_lobby("Moved.", team=1, players=2))
-            assert (await call(client, "wait_for_update"))["seat"]["lobby"]["team"] == 1
+            moved = (await call(client, "wait_for_update"))["seat"]
+            assert moved["lobby"]["team"] == 1 and "tell_user" not in moved
             await player.send(in_lobby("Removed."))
             assert "Removed." in (await call(client, "wait_for_update"))["seat"]["problem"]
 
