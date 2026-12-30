@@ -58,7 +58,7 @@ team whose client leaves stands idle until another takes it.
 ### In the lobby
 
 The lobby add-on listens on the same port while no match runs, and greets clients as a match does, with a `seat` that has
-no team. It gives the player's own team and each AI over MCP a code of four letters and digits, shown on their rows. A
+no team. It gives the player and each AI over MCP a code of their own, of four digits, shown on their rows. A
 client that joins with a code sends it as its `client_key`, so the code alone says which team is its. The add-on also
 lists the clients that are connected in the lobby's Choose AI window, where the player can pick one by name.
 

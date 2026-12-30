@@ -290,12 +290,12 @@ describe("MCP Panel widget", function()
 
 	it("shows the code of a team that nobody plays", function()
 		start()
-		teams[2].clientID, teams[2].code = nil, "K7QD"
-		teams[3].code = "M4RT"
+		teams[2].clientID, teams[2].code = nil, "4827"
+		teams[3].code = "1605"
 		WG.mcpBridge = newBridge(teams, clients)
 		widget:Update()
-		assert.is_true(shows("code K7QD"))
-		assert.is_false(shows("code M4RT"))
+		assert.is_true(shows("code 4827"))
+		assert.is_false(shows("code 1605"))
 		assert.is_true(shows("joinHelp"))
 	end)
 

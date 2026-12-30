@@ -67,14 +67,15 @@ give the folder at the end of the command. It copies six files into `LuaMenu`, a
 `LuaMenu/Config/IGL_data.lua`, which lets the lobby load every widget in `LuaMenu/Widgets`. Run it again after updating
 the repository. To remove the add-on, delete `LuaMenu/Widgets/gui_mcp_ai_list.lua` and `LuaMenu/mcp_bridge`.
 
-In a skirmish, your own row and the row of each AI over MCP then show a code, such as `K7QD`. To connect a chat:
+In a skirmish, your own row and the row of each AI over MCP then show a code, such as `4827`. To connect a chat:
 
-1. For your own team, open "AI help" on your row and choose "Connect a chat...". For a team of its own, press Add AI and
-   choose "AI over MCP".
-2. Press "Copy message", paste it in a chat and send it: `Join my Beyond All Reason game with the code K7QD, and wait for
+1. To have it help you, open "AI help" on your row and choose "Connect a chat...". To have it play as an AI, press Add AI
+   on either team and choose "AI over MCP".
+2. Press "Copy message", paste it in a chat and send it: `Join my Beyond All Reason game with the code 4827, and wait for
    the match.`
 
-The window says when the chat has joined, and the row then shows its name. A code is for one chat. "Connect another chat"
+The window says when the chat has joined, and the row then shows its name. Every player and AI has a code of its own, also
+two AIs on one team, and a code is for one chat. "Connect another chat"
 in the same window makes a new one, and ends the old one. A code that you did not use before the match still works in it.
 
 Sessions that are connected without a code are listed by name in "AI help" and in the Choose AI window, and you can pick

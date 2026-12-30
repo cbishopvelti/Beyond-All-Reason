@@ -151,7 +151,7 @@ end
 function Picks.Explain(pick, code)
 	if not pick and code then
 		return IN_LOBBY
-			.. ("No team in the lobby has the code %s now. Ask the player for the present code, and join again with it."):format(
+			.. ("No player or AI in the lobby has the code %s now. Ask the player for the present code, and join again with it."):format(
 				code
 			)
 	elseif not pick then

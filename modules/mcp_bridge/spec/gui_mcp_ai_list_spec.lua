@@ -60,7 +60,15 @@ describe("MCP AI List, the lobby add-on", function()
 				rows[rowID] = buttons[#buttons]
 			end,
 			AddAi = function(self, name, shortName, version, options)
-				self.lobby:AddAi(name .. " (1)", shortName, self.allyTeam, version, options, { side = 1 })
+				local number = self.lobby.statuses[name .. " (1)"] and 2 or 1
+				self.lobby:AddAi(
+					("%s (%d)"):format(name, number),
+					shortName,
+					self.allyTeam,
+					version,
+					options,
+					{ side = 1 }
+				)
 			end,
 			ItemInFilter = function()
 				return true
@@ -278,6 +286,18 @@ describe("MCP AI List, the lobby add-on", function()
 			assert.are.equal(code, lobby.statuses["AI over MCP (1)"].aiOptions.mcp_client)
 		end)
 
+		it("is different for two AIs on one team", function()
+			openAiList(1)
+			click("mcp:any")
+			click("mcp:any")
+			local first, second = getCode("AI over MCP (1)"), getCode("AI over MCP (2)")
+			assert.are_not.equal(first, second)
+			connect(1, "red", first)
+			connect(2, "blue", second)
+			assert.are.equal("AI over MCP (1)", read(1)[2].lobby.name)
+			assert.are.equal("AI over MCP (2)", read(2)[2].lobby.name)
+		end)
+
 		it("is for one chat", function()
 			local code = getOwnCode()
 			connect(1, "red", code)
@@ -297,7 +317,7 @@ describe("MCP AI List, the lobby add-on", function()
 			assert.are_not.equal(code, getOwnCode())
 			local seat = read(1)[1]
 			assert.is_nil(seat.lobby)
-			assert.is_truthy(seat.reason:find("No team in the lobby has the code " .. code, 1, true))
+			assert.is_truthy(seat.reason:find("No player or AI in the lobby has the code " .. code, 1, true))
 			choose("Nobody")
 			assert.are.equal("AI help: nobody", selector.caption)
 		end)

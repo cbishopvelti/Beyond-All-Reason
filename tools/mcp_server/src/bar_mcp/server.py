@@ -51,7 +51,7 @@ Then get_summary, get_map and list_teams. Keep builders and factories busy by qu
 Leave what must happen fast or again and again to set_group: a group follows its standing orders without you. \
 Positions are x and z in elmos from the north-west corner. You see only what your team sees.
 
-When the player gives you a code of four letters and digits, call join with it: it is your team's.
+When the player gives you a code of four digits, call join with it: it is your team's.
 
 A `seat` tells you which team is yours. It comes with an update or after a tool's result, first when you get a team, \
 and again whenever the player moves you or a new match starts. From then on, forget the units and orders you knew: they \
