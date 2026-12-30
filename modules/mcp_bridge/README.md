@@ -1,44 +1,83 @@
 # MCP bridge
 
-Lets an MCP client (an LLM, or a person working through one) play the local player's team.
+Lets MCP clients (LLMs, or people working through one) play teams in a match, each its own.
 
 ```
-MCP client  <-- stdio -->  tools/mcp_server  <-- TCP, 127.0.0.1 -->  mcp_bridge widget (LuaUI)
+MCP client  <-- stdio -->  tools/mcp_server  --\
+MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (LuaUI)  <-->  gadget (LuaRules)
 ```
 
-- The widget runs in LuaUI, so the engine limits what it reads to what the local player can see.
-- The widget is off by default, and refuses to run for spectators, in replays, and in games with another human player.
-- The widget dials the server, because the engine restricts Lua listeners. It retries until a server is there.
+- The widget listens, and every MCP server connects to it. It decides which client plays which team.
+- The gadget answers queries, gives orders and sends updates. It reads through `CallAsTeam`, so the engine limits each
+  client to what its own team can see.
+- A client can play a team that has `MCPAI` as its AI in the lobby, or the local player's own team.
+- The bridge is off by default. It does nothing in replays, or when another human player is in the game. Spectators are
+  fine, so the local player can watch AIs play each other.
 - Only a widget shipped with the game gets `socket`; a copy in the user's `LuaUI/Widgets` does not.
 
 | File | Holds |
 | --- | --- |
-| `widgets/api_mcp_bridge.lua` | Socket, dispatch of requests, engine callins |
+| `widgets/api_mcp_bridge.lua` | The widget: requests in, answers and updates out, `WG.mcpBridge` |
+| `widgets/gui_mcp_panel.lua` | The panel that shows and changes who plays which team |
+| `listener.lua` | The TCP listener |
+| `seats.lua` | Which client plays which team |
+| `gadgets/api_mcp_bridge.lua` | The gadget: runs methods as a team, records events, gives checked orders in synced code |
 | `queries.lua` | Read-only methods |
 | `orders.lua` | Methods that act |
 | `unit_kinds.lua` | Sorts unit types into kinds, and tells which need orders |
 | `build_sites.lua` | Where buildings are queued, so that new ones do not cancel them |
 | `updates.lua` | When an update is sent, and the events it carries |
-| `connection.lua` | The TCP client |
 
-`queries.lua` and `orders.lua` each return a table of `methodName = function(params) return result, err end`. `params` is
-always a table. On failure `result` is `nil` and `err` a sentence the LLM can act on. Neither file touches the socket.
+## Who plays what
 
-## Protocol, version 1
+A client that connects gets, in this order: the team it had earlier in this match, if that is free; the free `MCPAI`
+team with the lowest ID; or, in a match without `MCPAI` teams, the local player's own team. Otherwise it waits without a
+team. The player changes this in the panel at any time. A client plays one team at most, and a team has one client at
+most. A team whose client leaves stands idle until another takes it.
 
-UTF-8 JSON, one object per line (`\n`), at most 1 MiB per line. The server listens on `127.0.0.1:51235`; the port is
-`BAR_MCP_PORT` for the server and the `MCPBridgePort` engine config value for the widget.
+### `WG.mcpBridge`
+
+For the panel. It exists while the widget runs.
+
+| Function | Result |
+| --- | --- |
+| `GetVersion()` | A number that changes whenever any result below would |
+| `GetStatus()` | `{ listening = boolean, port = integer, problem = string? }` |
+| `GetTeams()` | A list by team ID: `teamID`, `name`, `isOwn` (boolean), `clientID` (nil while nobody plays it) |
+| `GetClients()` | A list by client ID: `clientID` (integer), `name` (unique, such as `claude-code 2`), `teamID` (nil while waiting) |
+| `Assign(teamID, clientID)` | Gives the team to the client, taking each from its present partner. With nil for `clientID`, frees the team |
+
+## Protocol, version 2
+
+UTF-8 JSON, one object per line (`\n`), at most 1 MiB per line. The widget listens on `127.0.0.1:51235`; the port is
+`BAR_MCP_PORT` for the server and the `MCPBridgePort` engine config value for the widget. Any number of servers connect
+to that one port, and each tries again every 2 seconds while there is no game.
 
 ### Connecting
 
-The widget speaks first. The server answers `welcome`, or `rejected` and closes, for example when a game is already
-connected. A first line that is not a valid `hello` closes the connection.
+The server speaks first. The widget answers `welcome`, or `rejected` and closes. A first line that is not a valid
+`hello` closes the connection.
 
 ```json
-{"type":"hello","protocol":1,"game":"Beyond All Reason","map":"Supreme Isthmus v2.1","team_id":0,"player":"Name"}
-{"type":"welcome","protocol":1}
-{"type":"rejected","reason":"a game is already connected"}
+{"type":"hello","protocol":2,"name":"claude-code","previous":{"game_id":"ab12","team_id":1}}
+{"type":"welcome","protocol":2,"game_id":"ab12","game":"Beyond All Reason","map":"Supreme Isthmus v2.1"}
+{"type":"rejected","reason":"this game speaks protocol 2, not 1"}
 ```
+
+`name` is what the player sees in the panel. `previous` is the last seat the server had, left out when it had none.
+
+### Seats, widget to server
+
+Follows every `welcome`, and comes again whenever the player changes the client's team. Without `team_id`, the client
+has no team, and `reason` says why.
+
+```json
+{"type":"seat","team_id":1,"team_name":"Red","faction":"cortex"}
+{"type":"seat","reason":"The player has not given you a team yet"}
+```
+
+Updates from before a `seat` belong to the earlier team, so the server drops the ones it still holds. An answer to a
+request sent before it may still arrive after it.
 
 ### Requests, server to widget
 
@@ -48,7 +87,7 @@ connected. A first line that is not a valid `hello` closes the connection.
 {"type":"response","id":7,"ok":false,"error":"Unit 1234 is not visible or does not exist"}
 ```
 
-`id` is an integer the server picks. The widget answers in the order it receives.
+`id` is an integer the server picks. Answers may come in another order. Without a team, every request fails.
 
 ### Updates, widget to server
 
@@ -111,7 +150,7 @@ turrets find their own work, so they are never reported idle.
 | --- | --- | --- |
 | `give_orders` | `orders`, a list of up to 100 | `results`, one per order in the same sequence: `ok`, `units` (count) and `error` |
 | `set_updates` | `interval_seconds` (5 to 600), `min_gap_seconds` (1 to 120), `wake_on` (event names); each optional | The settings now in force |
-| `set_game_speed` | `speed` (0.1 to 20), `paused` (boolean); each optional | `requested`, the params as applied |
+| `set_game_speed` | `speed` (0.1 to 20), `paused` (boolean); each optional | `requested`, the params as applied. Refused while more than one client has a team, or the client plays another team than the local player's while that player is in the game |
 
 An order is `{"unit_ids": [..], "command": "..", "queue": false}` plus the fields its command needs. `queue: true`
 appends to the queue; otherwise the order replaces it. As in the game, queueing an order the unit already has cancels
