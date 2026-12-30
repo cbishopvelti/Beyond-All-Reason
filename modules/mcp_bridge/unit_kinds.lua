@@ -52,6 +52,14 @@ local function getKind(unitDefID)
 	return kind
 end
 
+---Whether an idle unit waits for the player. unit_immobile_builder.lua keeps construction turrets working.
+---@param unitDefID UnitDefID
+---@return boolean
+local function needsOrders(unitDefID)
+	local kind = getKind(unitDefID)
+	return kind == "factory" or (kind == "builder" and UnitDefs[unitDefID].speed > 0)
+end
+
 ---Summed over the unit's guns, at point blank and without paralyzers.
 ---@param unitDef UnitDef
 ---@return number
@@ -71,6 +79,7 @@ end
 
 return {
 	GetKind = getKind,
+	NeedsOrders = needsOrders,
 	GetDamagePerSecond = getDamagePerSecond,
 	IsGun = isGun,
 }

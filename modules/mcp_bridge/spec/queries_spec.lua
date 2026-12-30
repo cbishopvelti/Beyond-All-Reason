@@ -3,7 +3,7 @@ local SpecEnv = require("spec/support/spec_env")
 local MY_TEAM, ALLY_TEAM, ENEMY_TEAM, GAIA_TEAM = 0, 1, 2, 3
 local MAX_UNITS = 32000
 
-local COMMANDER, LAB, SOLAR, TANK, LLT, EXTRACTOR, WIND = 1, 2, 3, 4, 5, 6, 7
+local COMMANDER, LAB, SOLAR, TANK, LLT, EXTRACTOR, WIND, SHIELD, NANO = 1, 2, 3, 4, 5, 6, 7, 8, 9
 
 local function makeUnitDef(id, name, fields)
 	local unitDef = {
@@ -110,7 +110,8 @@ describe("MCP queries", function()
 			makeUnitDef(LLT, "armllt", { weapons = { { weaponDef = 0, onlyTargets = { surface = true } } } }),
 			makeUnitDef(EXTRACTOR, "armmex", { extractsMetal = 0.001, customParams = { unitgroup = "metal" } }),
 			makeUnitDef(WIND, "armwin", { windGenerator = 25, customParams = { unitgroup = "energy" } }),
-			makeUnitDef(8, "armgate", { weapons = { { weaponDef = 1, onlyTargets = {} } } }),
+			makeUnitDef(SHIELD, "armgate", { weapons = { { weaponDef = 1, onlyTargets = {} } } }),
+			makeUnitDef(NANO, "armnanotc", { buildSpeed = 200, canAssist = true }),
 		}
 		local unitDefNames = {}
 		for _, unitDef in ipairs(unitDefs) do
@@ -373,13 +374,14 @@ describe("MCP queries", function()
 			assert.are.equal(1, summary.under_construction)
 		end)
 
-		it("lists finished builders and factories without orders as idle", function()
+		it("lists finished mobile builders and factories without orders as idle", function()
 			addUnit(1, COMMANDER, MY_TEAM)
 			addUnit(2, COMMANDER, MY_TEAM, { queue = { { id = 10, params = { 1, 0, 1 } } } })
 			addUnit(3, COMMANDER, MY_TEAM, { progress = 0.5 })
 			addUnit(4, LAB, MY_TEAM)
 			addUnit(5, LAB, MY_TEAM, { queue = { { id = -TANK, params = {} } } })
 			addUnit(6, TANK, MY_TEAM)
+			addUnit(7, NANO, MY_TEAM)
 
 			local summary = queries.get_summary({})
 
@@ -506,15 +508,15 @@ describe("MCP queries", function()
 		end)
 
 		it("filters by kind and name", function()
-			for unitDefID = 1, 8 do
+			for unitDefID = 1, 9 do
 				addUnit(unitDefID, unitDefID, MY_TEAM)
 			end
 			local expected = {
-				builder = { COMMANDER },
+				builder = { COMMANDER, NANO },
 				factory = { LAB },
 				economy = { SOLAR, EXTRACTOR, WIND },
 				combat = { TANK, LLT },
-				building = { 8 },
+				building = { SHIELD },
 			}
 			for kind, unitIDs in pairs(expected) do
 				assert.are.same(unitIDs, idsOf(queries.list_units({ kind = kind }).units))

@@ -572,9 +572,8 @@ function queries.get_summary()
 		elseif unitDefID then
 			local name = UnitDefs[unitDefID].name
 			ownUnits[name] = (ownUnits[name] or 0) + 1
-			local kind = getKind(unitDefID)
-			local idleUnits = kind == "builder" and idleBuilders or kind == "factory" and idleFactories
-			if idleUnits and isIdle(unitID, unitDefID) then
+			if unitKinds.NeedsOrders(unitDefID) and isIdle(unitID, unitDefID) then
+				local idleUnits = getKind(unitDefID) == "factory" and idleFactories or idleBuilders
 				idleUnits[#idleUnits + 1] = unitID
 			end
 		end
