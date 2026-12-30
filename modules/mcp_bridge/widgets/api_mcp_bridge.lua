@@ -111,9 +111,14 @@ end
 ---play it.
 ---@param previousTeamID TeamID?
 ---@param clientKey string?
+---@param wantsOwnTeam boolean whether it is to help the player, and take no other team
 ---@return TeamID[]
-local function getOffers(previousTeamID, clientKey)
+local function getOffers(previousTeamID, clientKey, wantsOwnTeam)
 	local offers = { previousTeamID }
+	if wantsOwnTeam then
+		offers[#offers + 1] = ownTeamID
+		return offers
+	end
 	for _, teamID in ipairs(playableTeamIDs) do
 		if clientKey and chosenKeys[teamID] == clientKey then
 			offers[#offers + 1] = teamID
@@ -162,7 +167,10 @@ local function greet(clientID, hello)
 	})
 	local previous = hello.previous
 	local isSameMatch = type(previous) == "table" and previous.game_id == matchID
-	seats:welcome(clientID, getOffers(isSameMatch and previous.team_id or nil, hello.client_key))
+	seats:welcome(
+		clientID,
+		getOffers(isSameMatch and previous.team_id or nil, hello.client_key, hello.own_team == true)
+	)
 end
 
 ---@param clientID integer

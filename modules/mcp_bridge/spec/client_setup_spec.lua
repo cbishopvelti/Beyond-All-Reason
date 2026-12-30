@@ -13,7 +13,7 @@ describe("the settings for MCP clients", function()
 		local setup = get("C:\\Games\\My BAR\\games\\BAR.sdd")
 		local server = Json.decode(setup.desktop).mcpServers["beyond-all-reason"]
 		local folder = "C:/Games/My BAR/games/BAR.sdd/tools/mcp_server"
-		assert.are.same({ command = "uv", args = { "run", "--directory", folder, "bar-mcp" } }, server)
+		assert.are.same({ command = "uv", args = { "run", "--directory", folder, "bar-mcp", "--chats" } }, server)
 		assert.are.equal(
 			'claude mcp add beyond-all-reason -- uv run --directory "' .. folder .. '" bar-mcp',
 			setup.code

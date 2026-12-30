@@ -111,13 +111,14 @@ describe("MCP Listener widget", function()
 
 	---@return table seat the seat message that the client got
 	---@return table welcome
-	local function connect(clientID, previous, name, clientKey)
+	local function connect(clientID, previous, name, clientKey, ownTeam)
 		local hello = {
 			type = "hello",
 			protocol = 2,
 			name = name or "claude-code",
 			previous = previous,
 			client_key = clientKey,
+			own_team = ownTeam,
 		}
 		listener.onLine(clientID, Json.encode(hello))
 		local welcome, seat = sent[clientID][1], sent[clientID][2]
@@ -189,6 +190,13 @@ describe("MCP Listener widget", function()
 			assert.are.equal(BLUE, connect(1).team_id)
 			assert.is_nil(connect(2, nil, "other", "def").team_id)
 			assert.are.equal(RED, connect(3, nil, "chosen", "abc").team_id)
+		end)
+
+		it("gives the player's own team to a client that is to help the player, and no other", function()
+			start()
+			assert.are.equal(OWN_TEAM, connect(1, nil, "helper", nil, true).team_id)
+			assert.is_nil(connect(2, nil, "helper", nil, true).team_id)
+			assert.are.equal(RED, connect(3).team_id)
 		end)
 
 		it("offers no dead team", function()

@@ -47,6 +47,7 @@ local WAITING = "The match has not started. The player is in the lobby, and can 
 ---@class McpLobbyClient
 ---@field clientKey string
 ---@field name string
+---@field isHelper boolean whether it is to play the player's own team
 
 local listener ---@type McpListener
 local clients = {} ---@type table<integer, McpLobbyClient> by connection
@@ -68,7 +69,9 @@ end
 local function getConnected()
 	local names = {}
 	for _, client in pairs(clients) do
-		names[client.clientKey] = client.name
+		if not client.isHelper then
+			names[client.clientKey] = client.name
+		end
 	end
 	return names
 end
@@ -242,7 +245,7 @@ local function refresh(window)
 			"For an AI that connects over MCP later. The first one without a team gets this one."
 		)
 	anyButton.mcpName = "AI over MCP"
-	anyButton:SetCaption(next(clients) and "Any other AI over MCP" or "AI over MCP (none connected yet)")
+	anyButton:SetCaption(next(getConnected()) and "Any other AI over MCP" or "AI over MCP (none connected yet)")
 	window:UpdateFilters()
 end
 
@@ -272,7 +275,11 @@ local function greet(peerID, hello)
 	for _, client in pairs(clients) do
 		isTaken[client.name] = true
 	end
-	clients[peerID] = { clientKey = hello.client_key, name = ClientNames.MakeUnique(hello.name, isTaken) }
+	clients[peerID] = {
+		clientKey = hello.client_key,
+		name = ClientNames.MakeUnique(hello.name, isTaken),
+		isHelper = hello.own_team == true,
+	}
 	send(peerID, { type = "welcome", protocol = PROTOCOL, game_id = "lobby", game = "Beyond All Reason lobby" })
 	send(peerID, { type = "seat", reason = WAITING })
 	refreshOpenWindow()
