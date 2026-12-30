@@ -30,6 +30,7 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 | `teams.lua` | Which teams may be played, their names and factions |
 | `gadgets/api_mcp_bridge.lua` | The gadget: runs methods as a team, records events, gives checked orders in synced code |
 | `queries.lua` | Read-only methods |
+| `guide.lua` | The strategy guide of `get_guide` |
 | `orders.lua` | Methods that act |
 | `order_message.lua` | An order on its way from unsynced to synced code |
 | `game_speed.lua` | `set_game_speed`, which the widget runs itself |
@@ -169,6 +170,7 @@ turrets find their own work, so they are never reported idle.
 | Method | Params | Result |
 | --- | --- | --- |
 | `get_summary` | | `frame`, `time`, `paused`, `speed`, `started`, `over`, `team_id`, `faction`, `metal` and `energy` (each `current`, `storage`, `income`, `expense`, `pull`), `own_units` (`{name: count}`), `under_construction` (count), `idle_builders` and `idle_factories` (unit ID lists), `visible_enemies` (`{name: count}`, with radar contacts under `unknown`), `wind` |
+| `get_guide` | | `win_condition` of this match, `guide` (text), `siege_ranges` (the team's own) and `enemy_defence_ranges` (each `{name: range}`, absent while the faction is unknown) |
 | `get_map` | | `name`, `width`, `height`, `min_ground`, `max_ground`, `water` (boolean), `wind_min`, `wind_max`, `tidal`, `start_position` (`x`, `z`), `metal_map` (true where metal is everywhere, and `metal_spots` is empty), `metal_spots` and `geo_spots` (each a list of `x`, `z`, `occupied_by`: `own`, `ally`, `enemy` or absent) |
 | `list_teams` | | `teams`: `team_id`, `ally_team_id`, `relation` (`self`, `ally`, `enemy`), `faction`, `is_ai`, `dead`, `name` |
 | `list_units` | `scope` (`own`, `ally`, `enemy`; default `own`), `kind` (`builder`, `factory`, `combat`, `building`, `economy`), `name`, `x`, `z`, `radius`, `limit` (default 100, max 500) | `units`: `unit_id`, `name`, `team_id`, `x`, `z`, `health` (0 to 1), `build_progress` when unfinished, `order` (current command, own units only); `total`, `truncated`. An enemy known only from radar has `radar: true` and no `name` |
@@ -177,6 +179,21 @@ turrets find their own work, so they are never reported idle.
 | `list_build_options` | `unit_id` | `options`: `name`, `title`, `kind`, `metal_cost`, `energy_cost`, `tech_level` |
 | `find_build_position` | `name`, `x`, `z`, `radius` (default 600, max 2000), `facing` (0 to 3, default 0) | `x`, `z`, `facing` of the nearest legal position that overlaps no building your builders have queued. Extractors go to the nearest free spot |
 | `list_features` | `x`, `z`, `radius`, `limit` (default 50) | `features`: `feature_id`, `name`, `x`, `z`, `metal`, `energy`, `resurrectable` (unit name); `total`, `truncated` |
+
+#### The strategy guide
+
+An LLM reads `get_guide` once, but keeps it in its context for the whole match, so the result stays under 3600 characters
+(about 900 tokens). Names of units are those of the team's own faction. How the match is won, unit ranges and the advice on
+wind come from the running game.
+
+The rest is in `guide.lua`. It rests on the game's unit files and on the official guides to
+[starting](https://www.beyondallreason.info/guide/how-to-start-manage-your-economy),
+[economy](https://www.beyondallreason.info/guide/in-depth-look-at-economy),
+[advanced mechanics](https://www.beyondallreason.info/guide/important-knowledge-on-advanced-mechanics) and
+[air](https://www.beyondallreason.info/guide/basics-of-air-warfare). The targets by time are approximate. The one for 10
+minutes is the official guide's condition for tech 2; the timing of strong players and the first reactor come from a
+[community playbook](https://bar-for-new-players.pages.dev/standard-playbook.html). The ones for 5 and 30 minutes are
+estimates without a source.
 
 ### Orders
 
