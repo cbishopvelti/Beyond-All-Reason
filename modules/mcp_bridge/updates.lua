@@ -185,7 +185,7 @@ function Updates:record(event, frame, isMinor)
 		return
 	end
 
-	self.minor[event] = isMinor and true or nil
+	self.minor[event] = (isMinor and key) and true or nil -- only merged events count their hits
 	event.frame = frame
 	event.time = math.floor(frame / Game.gameSpeed)
 	if key then

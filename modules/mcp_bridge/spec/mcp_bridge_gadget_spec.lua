@@ -128,7 +128,7 @@ describe("MCP Bridge gadget", function()
 					return a == b
 				end,
 				GetGameFrame = function()
-					return frame
+					return frame, 0
 				end,
 				GetTeamResources = function()
 					return 500, 1000
@@ -282,6 +282,33 @@ describe("MCP Bridge gadget", function()
 				[51] = { "under_attack", "unit_destroyed" },
 				[52] = { "unit_finished", "enemy_destroyed", "unit_destroyed", "enemy_spotted" },
 			}, eventsByClient())
+		end)
+
+		it("goes on with updates after the start of a match that the client was there for", function()
+			frame = 0
+			start(false)
+			gadget:Update()
+			gadget:GameStart()
+			gadget:UnitFinished(21, TANK, BLUE)
+			assert.same({ [51] = { "game_start" }, [52] = { "game_start", "unit_finished" } }, eventsByClient())
+		end)
+
+		it("keeps an error of one team from the updates of the others, and from its own later ones", function()
+			start(false)
+			gadget:Update()
+			local deliver = env.Script.LuaUI.McpDeliver
+			env.Script.LuaUI.McpDeliver = function(clientID, ...)
+				if clientID == 51 then
+					error("boom")
+				end
+				deliver(clientID, ...)
+			end
+			assert.is_nil(eventsByClient()[51])
+			assert.is_table(eventsByClient()[52])
+			env.Script.LuaUI.McpDeliver = deliver
+			frame = frame + 50 * 30
+			gadget:UnitFinished(12, TANK, RED)
+			assert.same({ "unit_finished" }, eventsByClient()[51])
 		end)
 
 		it("reports an enemy that comes back into sight only after a while, and a building only once", function()
