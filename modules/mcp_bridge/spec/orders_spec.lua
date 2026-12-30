@@ -215,6 +215,14 @@ describe("MCP bridge orders", function()
 			assert.is_true(build(160, true).ok)
 		end)
 
+		it("accepts a building again when the order replaces the queue that holds it", function()
+			queue = { { id = -SOLAR, params = { 320, 50, 160, 0 } } }
+			assert.is_true(build(160, false).ok)
+			assert.is_true(build(320, true).ok)
+			frame = frame + 300
+			assert.is_false(build(320, true).ok)
+		end)
+
 		it("forgets what a later order replaced", function()
 			build(160, false)
 			give({ unit_ids = { 11 }, command = "stop" })

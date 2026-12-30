@@ -11,20 +11,25 @@ local CONFIRM_SECONDS = 3 -- an order takes a moment to travel to the simulation
 ---@field z number
 ---@field facing integer
 
--- in GG because every file that includes this one gets its own copy
+-- both in GG because every file that includes this one gets its own copy
 ---@type table<UnitID, { site: McpBuildSite, expires: integer }[]>
 local unconfirmed = table.ensureTable(GG, "mcpUnconfirmedBuildSites")
+
+-- until which frame the unit's queue may still show what a later order replaced
+---@type table<UnitID, integer>
+local staleUntil = table.ensureTable(GG, "mcpStaleBuildQueues")
 
 ---@param unitID UnitID
 ---@param sites McpBuildSite[] receives the unit's sites
 local function addSites(unitID, sites)
-	for _, command in ipairs(Spring.GetUnitCommands(unitID, -1) or {}) do
+	local frame = Spring.GetGameFrame()
+	local isStale = staleUntil[unitID] ~= nil and frame < staleUntil[unitID]
+	for _, command in ipairs(not isStale and Spring.GetUnitCommands(unitID, -1) or {}) do
 		local params = command.params
 		if command.id < 0 and params[3] then
 			sites[#sites + 1] = { defID = -command.id, x = params[1], z = params[3], facing = params[4] or 0 }
 		end
 	end
-	local frame = Spring.GetGameFrame()
 	for _, entry in ipairs(unconfirmed[unitID] or {}) do
 		if frame < entry.expires then
 			sites[#sites + 1] = entry.site
@@ -73,8 +78,10 @@ end
 ---For an order that replaces the queue.
 ---@param unitIDs UnitID[]
 function BuildSites.Forget(unitIDs)
+	local expires = Spring.GetGameFrame() + CONFIRM_SECONDS * Game.gameSpeed
 	for _, unitID in ipairs(unitIDs) do
 		unconfirmed[unitID] = nil
+		staleUntil[unitID] = expires
 	end
 end
 

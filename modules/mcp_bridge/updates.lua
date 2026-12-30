@@ -3,6 +3,7 @@
 local MAX_EVENTS = 200
 local MERGE_CELL_SIZE = 512 -- elmos
 local MAX_ATTACKERS = 10
+local MINOR_HITS = 3 -- this many hits on a minor building are worth waking for
 
 local EVENT_NAMES = {
 	game_start = true,
@@ -10,6 +11,7 @@ local EVENT_NAMES = {
 	unit_finished = true,
 	unit_destroyed = true,
 	unit_idle = true,
+	factory_blocked = true,
 	under_attack = true,
 	enemy_spotted = true,
 	enemy_destroyed = true,
@@ -35,6 +37,7 @@ local LIMITS = {
 ---@field private wakes table<string, boolean>
 ---@field private events table[]
 ---@field private mergeable table<string, table>
+---@field private minor table<table, boolean> attacks on nothing but minor buildings
 ---@field private dropped integer
 ---@field private wakePending boolean
 ---@field private lastSentFrame integer
@@ -57,13 +60,16 @@ function Updates.new(callbacks)
 		lastSentFrame = 0,
 	}, Updates)
 	self:clear()
-	self:configure({ wake_on = { "game_start", "game_over", "under_attack", "unit_idle", "unit_destroyed" } })
+	self:configure({
+		wake_on = { "game_start", "game_over", "under_attack", "unit_idle", "unit_destroyed", "factory_blocked" },
+	})
 	return self
 end
 
 function Updates:clear()
 	self.events = {}
 	self.mergeable = {}
+	self.minor = {}
 	self.dropped = 0
 	self.wakePending = false
 end
@@ -139,7 +145,8 @@ end
 ---@param event table `event`, plus the fields the protocol lists for it; `name` for under_attack too, and one
 --- `attacker` for `attackers`
 ---@param frame integer
-function Updates:record(event, frame)
+---@param isMinor boolean? for an attack on a building that matters little
+function Updates:record(event, frame, isMinor)
 	if self.wakes[event.event] then
 		self.wakePending = true
 	end
@@ -152,6 +159,9 @@ function Updates:record(event, frame)
 		addAttacker(earlier or event, attacker)
 	end
 	if earlier then
+		if not isMinor then
+			self.minor[earlier] = nil
+		end
 		earlier.count = earlier.count + 1
 		if earlier.names and not table.contains(earlier.names, event.name) then
 			earlier.names[#earlier.names + 1] = event.name
@@ -159,6 +169,7 @@ function Updates:record(event, frame)
 		return
 	end
 
+	self.minor[event] = isMinor and true or nil
 	event.frame = frame
 	event.time = math.floor(frame / Game.gameSpeed)
 	if key then
@@ -224,10 +235,20 @@ function Updates:send(reason, frame)
 end
 
 ---@private
+---@param event table
+---@return boolean
+function Updates:isWaking(event)
+	if not self.wakes[event.event] or (self.minor[event] and event.count < MINOR_HITS) then
+		return false
+	end
+	return event.event ~= "unit_idle" or self.callbacks.isIdle(event.unit_id)
+end
+
+---@private
 ---@return boolean
 function Updates:hasWakingEvent()
 	for _, event in ipairs(self.events) do
-		if self.wakes[event.event] and (event.event ~= "unit_idle" or self.callbacks.isIdle(event.unit_id)) then
+		if self:isWaking(event) then
 			return true
 		end
 	end
