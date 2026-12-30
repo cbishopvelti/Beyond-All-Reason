@@ -35,8 +35,8 @@ NO_GAME = (
 )
 
 LOADING = (
-    "The player picked you for a team, and the match is loading, or they closed the lobby. Call wait_for_update until you "
-    "have your team."
+    "The player picked you for a team, and the match is loading, or they closed the lobby. You have no team until it has "
+    "loaded."
 )
 
 
@@ -59,6 +59,8 @@ class Seat:
     map: Any
     team_id: int
     team_name: Any
+    role: Any = None
+    instructions: Any = None
 
 
 class Inbox:
@@ -134,10 +136,10 @@ class Inbox:
             return {"reason": "seat", "seat": {"status": self.no_seat_reason, "lobby": self.lobby}}
         if seat is None:
             return {"reason": "seat", "seat": {"problem": self.no_seat_reason}}
-        return {
-            "reason": "seat",
-            "seat": {"team_id": seat.team_id, "team_name": seat.team_name, "map": seat.map},
-        }
+        told = {"team_id": seat.team_id, "team_name": seat.team_name, "map": seat.map}
+        if seat.instructions is not None:
+            told |= {"role": seat.role, "instructions": seat.instructions}
+        return {"reason": "seat", "seat": told}
 
     def _pick(self) -> dict[str, Any] | None:
         # The other players come and go while the player sets up the match, which is no reason to wake the LLM.
@@ -292,7 +294,14 @@ class Game:
         logger.info("Playing team %s", team_id)
         self._previous = {"game_id": game_id, "team_id": team_id}
         self.inbox.set_seat(
-            Seat(game_id, self._welcome.get("map"), team_id, message.get("team_name"))
+            Seat(
+                game_id,
+                self._welcome.get("map"),
+                team_id,
+                message.get("team_name"),
+                message.get("role"),
+                message.get("instructions"),
+            )
         )
 
     def _answer(self, message: dict[str, Any]) -> None:

@@ -14,6 +14,7 @@ describe("MCP Listener widget", function()
 	local players ---@type table<integer, { spectator: boolean }>
 	local luaAIs ---@type table<integer, string>
 	local chosenKeys ---@type table<integer, string> from the lobby add-on
+	local ownInstructions ---@type table<integer, string> likewise
 	local modOptions ---@type table<string, string>
 	local engineAIs ---@type table<integer, string>
 	local dead ---@type table<integer, boolean>
@@ -86,7 +87,12 @@ describe("MCP Listener widget", function()
 					return luaAIs[teamID] or ""
 				end,
 				GetAIInfo = function(teamID)
-					return 0, "Name", 0, engineAIs[teamID], "", { mcp_client = chosenKeys[teamID] }
+					return 0,
+						"Name",
+						0,
+						engineAIs[teamID],
+						"",
+						{ mcp_client = chosenKeys[teamID], mcp_instructions = ownInstructions[teamID] }
 				end,
 				GetTeamInfo = function(teamID)
 					return teamID, 0, dead[teamID] or false, luaAIs[teamID] ~= nil, "Cortex", teamID
@@ -96,6 +102,9 @@ describe("MCP Listener widget", function()
 				end,
 				GetModOptions = function()
 					return modOptions
+				end,
+				GetConfigString = function(name, default)
+					return name == "MCPAiInstructions1" and "Rush." or default
 				end,
 				GetConfigInt = function(_, default)
 					return default
@@ -139,6 +148,7 @@ describe("MCP Listener widget", function()
 		players = { [0] = { spectator = false } }
 		luaAIs = { [RED] = "MCPAI", [BLUE] = "MCPAI", [OTHER_AI] = "SimpleAI" }
 		dead, engineAIs, chosenKeys, modOptions, savedConfig = {}, {}, {}, {}, nil
+		ownInstructions = {}
 	end)
 
 	it("runs with spectators, and stops once another player joins", function()
@@ -159,7 +169,10 @@ describe("MCP Listener widget", function()
 	describe("handing out teams", function()
 		it("gives each client an MCPAI team, and leaves the player's own to the player", function()
 			start()
-			assert.same({ type = "seat", team_id = RED, team_name = "Red" }, (connect(1)))
+			assert.same(
+				{ type = "seat", team_id = RED, team_name = "Red", role = "ai", instructions = "Rush." },
+				(connect(1))
+			)
 			assert.equal(BLUE, connect(2).team_id)
 			local seat = connect(3)
 			assert.is_nil(seat.team_id)
@@ -231,6 +244,19 @@ describe("MCP Listener widget", function()
 			assert.is_nil(connect(1).team_id)
 			assert.are.equal(RED, connect(2, nil, "red", "4827").team_id)
 			assert.are.equal(OWN_TEAM, connect(3, nil, "help", "1605").team_id)
+		end)
+
+		it("tells each client what it is for", function()
+			chosenKeys = { [RED] = "4827", [BLUE] = "4828" }
+			modOptions = { mcp_player_client = "1605" }
+			ownInstructions = { [BLUE] = "Defend%21" }
+			start()
+			local red, blue = connect(1, nil, "red", "4827"), connect(2, nil, "blue", "4828")
+			assert.are.same({ "ai", "Rush." }, { red.role, red.instructions })
+			assert.are.same({ "ai", "Defend!" }, { blue.role, blue.instructions })
+			local own = connect(3, nil, "help", "1605")
+			assert.are.equal("helper", own.role)
+			assert.is_truthy(own.instructions:find("carry out their orders", 1, true))
 		end)
 
 		it("shows no code where the player wants nobody", function()

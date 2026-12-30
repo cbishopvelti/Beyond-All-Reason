@@ -380,7 +380,7 @@ class SetGameSpeed(Params):
 class JoinWithCode(Params):
     """Take the team that has this code, from the lobby or the match. The player gives you the code.
 
-    You leave the team you had. After joining, wait for the match to start.
+    You leave the team you had. The result has your `instructions`, which say what to do next.
     """
 
     code: Annotated[Code, Field(description="Four digits, such as 4827")]
@@ -392,8 +392,8 @@ class WaitForUpdate(Params):
     Returns at once if something happened since you last called. The first update has the `summary` that get_summary
     gives. Later ones have `changes`: what differs from the update before, with the new number of each type of unit that
     changed. `expense` is only given when it is less than `pull`. `events` in one area are merged, with the place and
-    time of the first. An update has a `seat` when your team has changed. Call this whenever you have nothing left to do,
-    and keep calling it until a game_over event. If it times out, `problem` says why you cannot play, if you cannot.
+    time of the first. An update has a `seat` when your team has changed. Unless your `instructions` say
+    otherwise, call this whenever you have nothing left to do, until a game_over event. If it times out, `problem` says why you cannot play, if you cannot.
 
     An under_attack or unit_destroyed event names the `attackers` that you can identify. A factory_blocked event means
     that `blocked_by`, a new unit, cannot leave the factory: move it, or reclaim the building in its way.

@@ -35,7 +35,8 @@ In Claude's Settings, open the Developer tab and press Edit Config. Put the JSON
 
 `--chats` is for clients whose chats share one server. A chat enters the game when you give it a
 [code from the lobby](#lobby-add-on), and gets the team of that code. Without the lobby add-on, ask it to play, or to help
-you with your own team. A chat leaves the game when you tell it to, or after 30 minutes without a tool call.
+you with your own team. A chat leaves the game when you tell it to, or after 30 minutes without a tool call, or 6 hours
+if it has a code.
 
 A chat is one player. The server cannot see which chat a call comes from, but a code is for one player: a chat that joins
 twice with its code stays one, and it gets no second team without a second code.
@@ -63,7 +64,7 @@ uv run --directory /path/to/BAR.sdd/tools/mcp_server bar-mcp --install-lobby
 ```
 
 This finds the BAR data folder, the one that holds `games` and `LuaMenu`, when the repository is its `games/BAR.sdd`. Else
-give the folder at the end of the command. It copies six files into `LuaMenu`, and turns on `loadLocalWidgets` in
+give the folder at the end of the command. It copies seven files into `LuaMenu`, and turns on `loadLocalWidgets` in
 `LuaMenu/Config/IGL_data.lua`, which lets the lobby load every widget in `LuaMenu/Widgets`. Run it again after updating
 the repository. To remove the add-on, delete `LuaMenu/Widgets/gui_mcp_ai_list.lua` and `LuaMenu/mcp_bridge`.
 
@@ -71,12 +72,18 @@ In a skirmish, your own row and the row of each AI over MCP then show a code, su
 
 1. To have it help you, open "AI help" on your row and choose "Connect a chat...". To have it play as an AI, press Add AI
    on either team and choose "AI over MCP".
-2. Press "Copy message", paste it in a chat and send it: `Join my Beyond All Reason game with the code 4827, and wait for
-   the match.`
+2. Press "Copy message", paste it in a chat and send it: `Join my Beyond All Reason game with the code 4827 to help
+   me.`
 
 The window says when the chat has joined, and the row then shows its name. Every player and AI has a code of its own, also
 two AIs on one team, and a code is for one chat. "Connect another chat"
 in the same window makes a new one, and ends the old one. A code that you did not use before the match still works in it.
+
+"Instructions" in that window shows what the chat is told about its job, and lets you change it. Unless you do, a chat that
+helps you carries out your orders and does nothing on its own, and one that plays an AI plays to win by itself. You and
+each AI have separate instructions, and "Save for all AIs" gives every AI the same. They reach the chat when it joins,
+when the match starts, and when you change them before that. Your own and those for all AIs are kept for later matches;
+those for one AI go when it is removed.
 
 Sessions that are connected without a code are listed by name in "AI help" and in the Choose AI window, and you can pick
 them there. An AI has one place at most, so a session that helps you cannot also play a team of its own.

@@ -29,6 +29,8 @@ from bar_mcp.tools import (
 
 # A chat does not say when it is over. Its player would take a team in every later match.
 IDLE_SECONDS = 30 * 60.0
+# One with a code takes no other team, and may have nothing to do until the user asks for something.
+CODE_IDLE_SECONDS = 6 * 60 * 60.0
 # Short, because Claude Desktop may hold back the calls of other chats meanwhile.
 WAIT_SECONDS = 15.0
 
@@ -36,7 +38,8 @@ CHAT_INSTRUCTIONS = (
     """\
 Every chat is a player of its own, and never more than one. Call join once in this chat, before any other tool, and pass \
 the `player` it returns to all of them. The lobby shows the user a code for each team. Pass it to join, and that team is yours. \
-Without a code, ask the user for one. Then call wait_for_update until the match starts: you only hear of it while you wait.
+Without a code, ask the user for one. Then do as the `instructions` in its result say. You only hear of the game while \
+you wait in wait_for_update, and with the result of any other tool.
 
 """
     + INSTRUCTIONS.format(updates=WAIT_INSTRUCTIONS)
@@ -48,7 +51,7 @@ class Join(Params):
     """Enter the game as a player of your own. Call this once in every chat, before the other tools.
 
     Returns your `player`, which every other tool needs. Use only the one from this chat; others belong to other chats.
-    A chat is one player at most. After joining, call wait_for_update until you have a team.
+    A chat is one player at most. After joining, follow the `instructions` in the result.
     """
 
     name: Annotated[
@@ -103,9 +106,9 @@ class ChatServer(BridgeServer):
         try:
             while True:
                 await asyncio.sleep(min(IDLE_SECONDS, 60))
-                silent_since = time.monotonic() - IDLE_SECONDS
                 for name, player in list(self._players.items()):
-                    if not player.calls_running and player.last_call <= silent_since:
+                    limit = CODE_IDLE_SECONDS if player.code else IDLE_SECONDS
+                    if not player.calls_running and time.monotonic() - player.last_call >= limit:
                         await self._remove(name)
         finally:
             for name in list(self._players):

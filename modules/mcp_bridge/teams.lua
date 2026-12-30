@@ -26,6 +26,14 @@ function Teams.GetChosenClientKey(teamID)
 	return type(options) == "table" and options.mcp_client or nil
 end
 
+---The instructions that the player wrote for this AI alone. For unsynced code.
+---@param teamID TeamID
+---@return string? encoded
+function Teams.GetInstructions(teamID)
+	local options = select(6, Spring.GetAIInfo(teamID))
+	return type(options) == "table" and options.mcp_instructions or nil
+end
+
 ---Whether every other player only watches. The bridge would be a cheat in a match between people.
 ---@param playerID PlayerID
 ---@return boolean

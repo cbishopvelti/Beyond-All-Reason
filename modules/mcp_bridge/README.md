@@ -41,6 +41,8 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 | `unit_kinds.lua` | Sorts unit types into kinds, and tells which need orders |
 | `build_sites.lua` | Where buildings are queued, so that new ones do not cancel them |
 | `enemy_memory.lua` | The enemy buildings that a team saw and cannot see now |
+| `codes.lua` | The codes with which clients join |
+| `instructions.lua` | What each client is for, as the player wrote it |
 | `areas.lua` | Gathers units and features into areas |
 | `factory_exits.lua` | Finds factories with a unit that does not get out |
 | `updates.lua` | When an update is sent, and the events it carries |
@@ -70,6 +72,12 @@ does not list it. In the match, the panel shows the codes of the teams that nobo
 A client has one place at most, as an AI or as the helper. A code is for one client: the add-on rejects a second one while
 the first is connected, and the player can ask for a new code, which ends the old one. An AI that was cloned in the lobby
 becomes an "AI over MCP" with a code of its own.
+
+Each place has instructions that say how its client should behave. `instructions.lua` has the defaults: a helper carries out
+the player's orders and nothing more, and an AI plays to win by itself. The player edits them in the lobby. The text for
+the helper and the one for every AI are engine settings (`MCPPlayerInstructions1` and `MCPAiInstructions1`, and further
+numbers for longer texts), so they also hold in matches without the add-on. An AI with a text of its own has it, encoded, in
+its option `mcp_instructions`.
 
 The client hears of its place at once, in a `seat` with `lobby`, and again when the place, the map or the players change.
 A `seat` without `lobby` says that the player took the place away.
@@ -113,12 +121,13 @@ Follows every `welcome`, and comes again whenever the player changes the client'
 has no team, and `reason` says why.
 
 ```json
-{"type":"seat","team_id":1,"team_name":"Red"}
+{"type":"seat","team_id":1,"team_name":"Red","role":"ai","instructions":"You play this AI on your own..."}
 {"type":"seat","reason":"The player has not given you a team yet"}
 {"type":"seat","reason":"The player picked you to play as \"Red(1)\", on Team 2. ...","lobby":{"role":"ai","name":"Red(1)","team":2,"faction":"Random","map":"Supreme Isthmus v2.1","players":[{"name":"Player","team":1,"faction":"Armada","is_ai":false}]}}
 ```
 
-`lobby` comes only before a match: `role` is `ai`, or `helper` for the player's own team, and `team` is the side as the
+`role` is `ai`, or `helper` for the player's own team, and `instructions` is what the player wants the client to do. Before a
+match they are in `lobby`, which comes only then. `team` is the side as the
 lobby numbers it. The lobby numbers no teams as the match does, so there is no `team_id` yet.
 
 Updates from before a `seat` belong to the earlier team, so the server drops the ones it still holds. An answer to a
