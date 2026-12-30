@@ -26,8 +26,9 @@ WAIT_SECONDS = 15.0
 
 CHAT_INSTRUCTIONS = (
     """\
-Every chat is a player of its own. Call join once in this chat, before any other tool, and pass the `player` it returns \
-to all of them.
+Every chat is a player of its own, and never more than one. Call join once in this chat, before any other tool, and pass \
+the `player` it returns to all of them. Then call wait_for_update until you have a team: the user sees you in the lobby \
+and picks you there, and you only hear of it while you wait.
 
 """
     + INSTRUCTIONS.format(updates=WAIT_INSTRUCTIONS)
@@ -39,6 +40,7 @@ class Join(Params):
     """Enter the game as a player of your own. Call this once in every chat, before the other tools.
 
     Returns your `player`, which every other tool needs. Use only the one from this chat; others belong to other chats.
+    A chat is one player at most. After joining, call wait_for_update until you have a team.
     """
 
     name: Annotated[
@@ -49,6 +51,10 @@ class Join(Params):
         bool,
         Field(description="True to command the user's own team together with them, if they ask for that. Else you get another team"),
     ] = False
+    replaces: Annotated[
+        str | None,
+        Field(description="The `player` that you already are in this chat, if you joined before. It leaves the game"),
+    ] = None
 
 
 class Leave(Params):
@@ -120,6 +126,8 @@ class ChatServer(BridgeServer):
 
     async def _join(self, arguments: dict[str, Any]) -> dict[str, Any]:
         wanted = Join.model_validate(arguments)
+        if wanted.replaces in self._players:
+            await self._remove(wanted.replaces)
         name, number = wanted.name, 1
         while name in self._players:
             number += 1

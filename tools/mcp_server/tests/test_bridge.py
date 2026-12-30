@@ -336,6 +336,41 @@ def test_a_client_that_never_had_a_team_waits_for_one():
     asyncio.run(scenario())
 
 
+def in_lobby(reason, team=None, players=0):
+    pick = team and {"role": "ai", "name": "red (1)", "team": team, "players": [{}] * players}
+    return {"type": "seat", "reason": reason} | ({"lobby": pick} if pick else {})
+
+
+def test_the_llm_hears_at_once_what_the_player_picks_in_the_lobby():
+    async def scenario():
+        game = await FakeGame.start()
+        async with server_for(game.port) as client:
+            player = await game.join()
+            waiting = asyncio.create_task(call(client, "wait_for_update"))
+            await player.send(in_lobby("Picked.", team=2, players=1))
+            assert (await waiting)["seat"] == {"status": "Picked.", "lobby": in_lobby("", 2, 1)["lobby"]}
+            assert await call(client, "get_summary") == "Picked."
+
+            # Another player in the lobby is no news, and another team is.
+            await player.send(in_lobby("Picked.", team=2, players=2))
+            assert (await call(client, "wait_for_update", timeout_seconds=0.1))["timed_out"]
+            await player.send(in_lobby("Moved.", team=1, players=2))
+            assert (await call(client, "wait_for_update"))["seat"]["lobby"]["team"] == 1
+            await player.send(in_lobby("Removed."))
+            assert "Removed." in (await call(client, "wait_for_update"))["seat"]["problem"]
+
+            await player.send(in_lobby("Picked.", team=2))
+            await call(client, "wait_for_update")
+            await player.leave()
+            result = await call(client, "wait_for_update", timeout_seconds=0.01)
+            assert result["timed_out"] and "loading" in result["problem"]
+            await game.join(team_id=3)
+            assert (await call(client, "wait_for_update"))["seat"] == told(3)
+        game.server.close()
+
+    asyncio.run(scenario())
+
+
 def test_reconnecting_to_the_same_match_keeps_the_seat():
     async def scenario():
         async with match() as (game, player, client):
