@@ -5,7 +5,29 @@ local VIEW_WIDTH, VIEW_HEIGHT = 1920, 1080
 -- A bridge that keeps seats as the README of the module says.
 local function newBridge(teams, clients)
 	local version = 1
-	local bridge = { status = { listening = true, port = 51235 } }
+	local bridge = { status = { listening = true, port = 51235 }, running = {}, stopped = {}, scripts = {} }
+	local library = {
+		{ name = "raid", description = "Raids", code = "wait(1)", isEnabled = true, isReadyMade = true },
+		{ name = "dodge", description = "Dodges", code = "wait(2)", isEnabled = true },
+	}
+	library[1].record = { runs = 3, won = 2, lost = 1 }
+	library[2].record = { runs = 0, won = 0, lost = 0 }
+	bridge.library = library
+	function bridge.scripts.List()
+		return library
+	end
+	function bridge.scripts.SetEnabled(name, isEnabled)
+		library[name == "raid" and 1 or 2].isEnabled = isEnabled
+	end
+	function bridge.scripts.Delete(name)
+		table.remove(library, name == "raid" and 1 or 2)
+	end
+	function bridge.GetRunningScripts()
+		return bridge.running
+	end
+	function bridge.StopScript(teamID, group)
+		bridge.stopped[#bridge.stopped + 1] = teamID .. group
+	end
 	function bridge.GetVersion()
 		return version
 	end
@@ -376,6 +398,38 @@ describe("MCP Panel widget", function()
 		assert.is_truthy(clipboard:find("^claude mcp add"))
 		clickAt(find("- connect"))
 		assert.is_false(shows("copyDesktop"))
+	end)
+
+	it("lists the scripts, stops those that run, and turns off, copies and deletes the rest", function()
+		start()
+		local bridge = newBridge(teams, clients)
+		WG.mcpBridge = bridge
+		bridge.running = { { teamID = 1, group = "army", script = "raid" } }
+		widget:Update()
+		assert.is_false(shows("  + raid  record 2 1"))
+		local function clickLine(start)
+			for _, line in ipairs(printed) do
+				if line.text:find(start, 1, true) == 1 then
+					return clickAt(line.x, line.y)
+				end
+			end
+			error("the panel does not show " .. start)
+		end
+		clickLine("+ title 1")
+		clickLine("  stop")
+		assert.are.same({ "1army" }, bridge.stopped)
+		assert.is_true(shows("  + dodge  unused"))
+		clickLine("  + raid")
+		assert.is_true(shows("Raids"))
+		assert.is_true(shows("      reset"))
+		clickLine("      on")
+		assert.is_false(bridge.library[1].isEnabled)
+		assert.is_true(shows("  - raid  isOff 2 1"))
+		clickLine("  + dodge")
+		clickLine("      copy")
+		assert.are.equal("wait(2)", clipboard)
+		clickLine("      delete")
+		assert.are.equal(1, #bridge.library)
 	end)
 
 	it("says so when the game came without the server", function()

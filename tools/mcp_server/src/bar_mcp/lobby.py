@@ -16,6 +16,9 @@ FILES = {
     "instructions.lua": "mcp_bridge/instructions.lua",
     "listener.lua": "mcp_bridge/listener.lua",
     "lobby/picks.lua": "mcp_bridge/picks.lua",
+    "lobby/scripts_window.lua": "mcp_bridge/scripts_window.lua",
+    "scripts/library.lua": "mcp_bridge/library.lua",
+    "scripts/ready_made.lua": "mcp_bridge/ready_made.lua",
     "lobby/text_area.lua": "mcp_bridge/text_area.lua",
     "lobby/text_editor.lua": "mcp_bridge/text_editor.lua",
 }

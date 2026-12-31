@@ -18,12 +18,16 @@ local Codes = require("modules/mcp_bridge/codes")
 local GameSpeed = require("modules/mcp_bridge/game_speed")
 local Instructions = require("modules/mcp_bridge/instructions")
 local Listener = require("modules/mcp_bridge/listener")
+local ScriptLibrary = require("modules/mcp_bridge/scripts/library")
 local Seats = require("modules/mcp_bridge/seats")
 local Teams = require("modules/mcp_bridge/teams")
+
+local library = ScriptLibrary(require("modules/mcp_bridge/scripts/ready_made"))
 
 local PROTOCOL = 2
 local DEFAULT_PORT = 51235
 local CHECK_SECONDS = 1
+local MAX_LISTED_SCRIPTS = 30 -- for a client, which reads them all
 
 local NO_TEAM_FREE = 'No team is free for you. The "AI players" panel in the game shows a code for each team that is: '
 	.. "ask the player for it, and join again with it. They can also pick you there by name."
@@ -38,6 +42,8 @@ local listener ---@type McpListener
 local seats ---@type McpSeats
 local clients = {} ---@type table<integer, McpClient>
 local requests = {} ---@type McpRequest[] what the gadget has yet to take
+local scriptStops = {} ---@type { teamID: TeamID, group: string }[] what the gadget has yet to stop
+local runningScripts = {} ---@type table[] as the gadget last told
 local ownTeamID ---@type TeamID?
 local playableTeamIDs = {} ---@type TeamID[]
 local hasMcpTeams = false
@@ -264,10 +270,11 @@ end
 
 ---@return McpSeat[] seats
 ---@return McpRequest[] requests
+---@return { teamID: TeamID, group: string }[] stops
 local function take()
-	local taken = requests
-	requests = {}
-	return seats:list(), taken
+	local taken, stops = requests, scriptStops
+	requests, scriptStops = {}, {}
+	return seats:list(), taken, stops
 end
 
 ---@param clientID integer
@@ -318,7 +325,72 @@ local function getSpotPositions(isMetal, index, unitDefID, facing)
 	return finder.GetBuildingPositions(spot, unitDefID, facing, false)
 end
 
+---The scripts that clients may run, as they read them.
+---@return table[]
+local function listScripts()
+	local rows = {}
+	for _, script in ipairs(library.List()) do
+		if script.isEnabled and #rows < MAX_LISTED_SCRIPTS then
+			local record = script.record
+			rows[#rows + 1] = {
+				name = script.name,
+				description = script.description,
+				record = record.runs > 0 and {
+					matches = record.matches,
+					won = record.won,
+					lost = record.lost,
+					failed_runs = record.failed,
+					metal_destroyed = record.destroyed,
+					metal_lost = record.losses,
+				} or nil,
+			}
+		end
+	end
+	return rows
+end
+
+---@param name string
+---@param description string?
+---@param code string
+---@return string? err
+local function saveScript(name, description, code)
+	return library.Save({ name = name, description = description, code = code, author = "ai" })
+end
+
+---@param running table[]
+local function showScripts(running)
+	local shown = {}
+	local isSpectator, hasFullView = Spring.GetSpectatingState()
+	for _, script in ipairs(running) do
+		if (isSpectator and hasFullView) or Spring.AreTeamsAllied(Spring.GetLocalTeamID(), script.teamID) then
+			shown[#shown + 1] = script
+		end
+	end
+	local hasChanged = #shown ~= #runningScripts
+	for i, script in ipairs(shown) do
+		local before = runningScripts[i]
+		if
+			not before
+			or script.teamID ~= before.teamID
+			or script.group ~= before.group
+			or script.script ~= before.script
+		then
+			hasChanged = true
+		end
+	end
+	runningScripts = shown
+	if hasChanged then
+		version = version + 1
+	end
+end
+
 local GADGET_FUNCTIONS = {
+	McpGetScript = library.Get,
+	McpCheckScript = library.CheckAiMaySave,
+	McpSaveScript = saveScript,
+	McpListScripts = listScripts,
+	McpRecordScripts = library.AddRecords,
+	McpShowScripts = showScripts,
 	McpTake = take,
 	McpDeliver = deliver,
 	McpGetUnitText = getUnitText,
@@ -366,6 +438,20 @@ function bridge.GetClients()
 		return a.clientID < b.clientID
 	end)
 	return list
+end
+
+bridge.scripts = library
+
+---Those of enemies are left out.
+---@return { teamID: TeamID, group: string, script: string, units: integer, seconds: integer, problem: string? }[]
+function bridge.GetRunningScripts()
+	return runningScripts
+end
+
+---@param teamID TeamID
+---@param group string
+function bridge.StopScript(teamID, group)
+	scriptStops[#scriptStops + 1] = { teamID = teamID, group = group }
 end
 
 function bridge.Assign(teamID, clientID)

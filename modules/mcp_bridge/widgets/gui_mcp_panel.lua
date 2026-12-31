@@ -54,6 +54,7 @@ local mathMin = math.min
 local isInRect = math.isInRect
 
 local MAY_WRITE_SETTING = "MCPNewScripts" -- read by the gadget
+local MAX_SHOWN_SCRIPTS = 10
 local BLUR_NAME = "mcppanel"
 local WARNING_SOUND = "sounds/ui/warning1.wav"
 local CLICK_SOUND = "LuaUI/Sounds/buildbar_waypoint.wav"
@@ -91,6 +92,9 @@ local buttons = {} ---@type McpPanelButton[] below the notes
 local help = {} ---@type string[] lines below the buttons
 local isSetupOpen = false
 local copied ---@type string? the I18N key of what to do with the settings that were copied last
+local isScriptsOpen = false
+local scriptPage = 1
+local openScript ---@type string? the script whose buttons are shown
 local openTeamID ---@type integer? the team whose menu is open
 local menuArea ---@type McpPanelRect?
 local options = {} ---@type McpPanelOption[]
@@ -131,6 +135,90 @@ local function wrap(text)
 	return lines
 end
 
+---@param script McpLibraryScript
+---@return { text: string, act: fun() }[] buttons
+local function getScriptButtons(script)
+	local library = bridge.scripts
+	return {
+		{
+			text = "      " .. BAR.I18N("ui.mcpPanel.scripts." .. (script.isEnabled and "on" or "off")),
+			act = function()
+				library.SetEnabled(script.name, not script.isEnabled)
+			end,
+		},
+		{
+			text = "      " .. BAR.I18N("ui.mcpPanel.scripts.copy"),
+			act = function()
+				Spring.SetClipboard(script.code)
+			end,
+		},
+		{
+			text = "      " .. BAR.I18N("ui.mcpPanel.scripts." .. (script.isReadyMade and "reset" or "delete")),
+			act = function()
+				library.Delete(script.name)
+				openScript = nil
+			end,
+		},
+	}
+end
+
+---@return { text: string, act: fun() }[] buttons what runs, then the library
+---@return string? description of the open script
+local function getScripts()
+	local running = bridge.GetRunningScripts()
+	local list = {
+		{
+			text = (isScriptsOpen and "- " or "+ ") .. BAR.I18N("ui.mcpPanel.scripts.title", { count = #running }),
+			act = function()
+				isScriptsOpen = not isScriptsOpen
+				isSetupOpen = false
+				openScript, scriptPage = nil, 1
+			end,
+		},
+	}
+	if not isScriptsOpen then
+		return list
+	end
+	for _, run in ipairs(running) do
+		list[#list + 1] = {
+			text = "  " .. BAR.I18N("ui.mcpPanel.scripts.stop", { script = run.script, group = cleanName(run.group) }),
+			act = function()
+				bridge.StopScript(run.teamID, run.group)
+			end,
+		}
+	end
+	local scripts, description = bridge.scripts.List(), nil
+	local pages = math.ceil(#scripts / MAX_SHOWN_SCRIPTS)
+	scriptPage = mathMin(scriptPage, pages)
+	for i = (scriptPage - 1) * MAX_SHOWN_SCRIPTS + 1, mathMin(#scripts, scriptPage * MAX_SHOWN_SCRIPTS) do
+		local script = scripts[i]
+		local isOpen = script.name == openScript
+		local record = script.record
+		local detail = not script.isEnabled and "isOff" or record.runs > 0 and "record" or "unused"
+		local shown = BAR.I18N("ui.mcpPanel.scripts." .. detail, { won = record.won, lost = record.lost })
+		list[#list + 1] = {
+			text = (isOpen and "  - " or "  + ") .. script.name .. "  " .. DIM_TEXT .. shown,
+			act = function()
+				openScript = not isOpen and script.name or nil
+			end,
+		}
+		if isOpen then
+			description = cleanName(script.description)
+			table.append(list, getScriptButtons(script))
+		end
+	end
+	if pages > 1 then
+		list[#list + 1] = {
+			text = "  " .. BAR.I18N("ui.mcpPanel.scripts.more", { page = scriptPage, pages = pages }),
+			act = function()
+				scriptPage = scriptPage % pages + 1
+				openScript = nil
+			end,
+		}
+	end
+	return list, description
+end
+
 ---@return { text: string, act: fun() }[] buttons
 ---@return string[] help
 local function getSetup()
@@ -139,6 +227,7 @@ local function getSetup()
 			text = (isSetupOpen and "- " or "+ ") .. BAR.I18N("ui.mcpPanel.connect"),
 			act = function()
 				isSetupOpen = not isSetupOpen
+				isScriptsOpen = false
 				copied = nil
 			end,
 		},
@@ -150,8 +239,11 @@ local function getSetup()
 			Spring.SetConfigInt(MAY_WRITE_SETTING, mayWrite and 0 or 1)
 		end,
 	})
+	local scriptButtons, description = getScripts()
+	table.append(scriptButtons, list)
+	list = scriptButtons
 	if not isSetupOpen then
-		return list, {}
+		return list, description and wrap({ DIM_TEXT .. description }) or {}
 	end
 	local setup = ClientSetup.Get(Game.gameName .. " " .. Game.gameVersion, status.port)
 	if not setup then

@@ -76,6 +76,9 @@ describe("MCP Listener widget", function()
 				GetSpectatingState = function()
 					return players[0].spectator
 				end,
+				AreTeamsAllied = function(a, b)
+					return a % 2 == b % 2 -- BLUE is on the player's side
+				end,
 				GetLocalPlayerID = function()
 					return 0
 				end,
@@ -449,5 +452,20 @@ describe("MCP Listener widget", function()
 		listener.onClose(1)
 		assert.is_true(changed())
 		assert.same({}, bridge.GetClients())
+	end)
+
+	it("shows the scripts of allies, not of enemies, and passes on which to stop", function()
+		start()
+		local version = bridge.GetVersion()
+		local ally = { teamID = BLUE, group = "army", script = "raid", units = 2 }
+		globals.McpShowScripts({ { teamID = RED, group = "army", script = "kite" }, ally })
+		assert.same({ ally }, bridge.GetRunningScripts())
+		assert.is_true(bridge.GetVersion() > version)
+		version = bridge.GetVersion()
+		globals.McpShowScripts({ { teamID = BLUE, group = "army", script = "raid", units = 1 } })
+		assert.equal(version, bridge.GetVersion())
+		bridge.StopScript(BLUE, "army")
+		assert.same({ { teamID = BLUE, group = "army" } }, (select(3, globals.McpTake())))
+		assert.same({}, (select(3, globals.McpTake())))
 	end)
 end)
