@@ -95,6 +95,7 @@ local copied ---@type string? the I18N key of what to do with the settings that 
 local isScriptsOpen = false
 local scriptPage = 1
 local openScript ---@type string? the script whose buttons are shown
+local isDeleting = false -- whether the next press deletes the open script
 local openTeamID ---@type integer? the team whose menu is open
 local menuArea ---@type McpPanelRect?
 local options = {} ---@type McpPanelOption[]
@@ -153,10 +154,15 @@ local function getScriptButtons(script)
 			end,
 		},
 		{
-			text = "      " .. BAR.I18N("ui.mcpPanel.scripts." .. (script.isReadyMade and "reset" or "delete")),
+			text = "      " .. BAR.I18N(
+				"ui.mcpPanel.scripts." .. (isDeleting and "sure" or script.isReadyMade and "reset" or "delete")
+			),
 			act = function()
-				library.Delete(script.name)
-				openScript = nil
+				if isDeleting then
+					library.Delete(script.name)
+					openScript = nil
+				end
+				isDeleting = not isDeleting
 			end,
 		},
 	}
@@ -168,7 +174,10 @@ local function getScripts()
 	local running = bridge.GetRunningScripts()
 	local list = {
 		{
-			text = (isScriptsOpen and "- " or "+ ") .. BAR.I18N("ui.mcpPanel.scripts.title", { count = #running }),
+			text = (isScriptsOpen and "- " or "+ ") .. BAR.I18N(
+				"ui.mcpPanel.scripts." .. (#running > 0 and "titleRunning" or "title"),
+				{ count = #running }
+			),
 			act = function()
 				isScriptsOpen = not isScriptsOpen
 				isSetupOpen = false
@@ -200,6 +209,7 @@ local function getScripts()
 			text = (isOpen and "  - " or "  + ") .. script.name .. "  " .. DIM_TEXT .. shown,
 			act = function()
 				openScript = not isOpen and script.name or nil
+				isDeleting = false
 			end,
 		}
 		if isOpen then

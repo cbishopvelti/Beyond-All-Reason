@@ -406,7 +406,7 @@ describe("MCP Panel widget", function()
 		WG.mcpBridge = bridge
 		bridge.running = { { teamID = 1, group = "army", script = "raid" } }
 		widget:Update()
-		assert.is_false(shows("  + raid  record 2 1"))
+		assert.is_false(shows("  + dodge  unused 0 0"))
 		local function clickLine(start)
 			for _, line in ipairs(printed) do
 				if line.text:find(start, 1, true) == 1 then
@@ -415,20 +415,22 @@ describe("MCP Panel widget", function()
 			end
 			error("the panel does not show " .. start)
 		end
-		clickLine("+ title 1")
+		clickLine("+ titleRunning 1")
 		clickLine("  stop")
 		assert.are.same({ "1army" }, bridge.stopped)
-		assert.is_true(shows("  + dodge  unused"))
+		assert.is_true(shows("  + dodge  unused 0 0"))
 		clickLine("  + raid")
 		assert.is_true(shows("Raids"))
 		assert.is_true(shows("      reset"))
 		clickLine("      on")
 		assert.is_false(bridge.library[1].isEnabled)
-		assert.is_true(shows("  - raid  isOff 2 1"))
+		clickLine("  - raid  isOff")
 		clickLine("  + dodge")
 		clickLine("      copy")
 		assert.are.equal("wait(2)", clipboard)
 		clickLine("      delete")
+		assert.are.equal(2, #bridge.library)
+		clickLine("      sure")
 		assert.are.equal(1, #bridge.library)
 	end)
 

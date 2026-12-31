@@ -40,11 +40,7 @@ local function describe(script)
 	local text = AUTHORS[script.author] .. ". " .. describeRecord(script)
 	if record.runs > 0 then
 		text = text
-			.. (". Used in %d matches, destroyed %d metal and lost %d"):format(
-				record.matches,
-				record.destroyed,
-				record.losses
-			)
+			.. (". Matches: %d. Metal destroyed: %d, lost: %d"):format(record.matches, record.destroyed, record.losses)
 	end
 	return text .. "."
 end
@@ -126,7 +122,7 @@ function ScriptsWindow.Show(tools, onClose)
 	local function fillList()
 		list:ClearChildren()
 		for i, script in ipairs(library.List()) do
-			local color = script.isEnabled and "" or OFF_COLOR
+			local color = (script.isEnabled or script.name == selected) and "" or OFF_COLOR
 			local detail = script.isEnabled and describeRecord(script) or "Turned off"
 			Chili.Button:New({
 				x = 0,
@@ -187,7 +183,12 @@ function ScriptsWindow.Show(tools, onClose)
 			return tell(err)
 		end
 		show(name)
-		about:SetText("Saved. " .. about.text)
+		local _, mistake = loadstring(area:GetValue(), "=line")
+		if mistake then
+			tell("Saved, but this does not run yet: " .. mistake)
+		else
+			about:SetText("Saved. " .. about.text)
+		end
 	end
 
 	local function delete()

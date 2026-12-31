@@ -1512,7 +1512,8 @@
 				"off": "AIs may write scripts: no"
 			},
 			"scripts": {
-				"title": "Scripts (%{count} running)",
+				"title": "Scripts",
+				"titleRunning": "Scripts (%{count} running)",
 				"stop": "Stop %{script}, run by %{group}",
 				"record": "%{won} won, %{lost} lost",
 				"unused": "not used yet",
@@ -1522,6 +1523,7 @@
 				"copy": "Copy its code",
 				"delete": "Delete it",
 				"reset": "Undo all changes and its record",
+				"sure": "Sure? Press again",
 				"more": "More (page %{page} of %{pages})"
 			}
 		},
