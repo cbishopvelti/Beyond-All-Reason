@@ -8,6 +8,7 @@ describe("MCP AI List, the lobby add-on", function()
 	local window ---@type table the lobby's Choose AI window
 	local rows ---@type table<string, table> buttons by row ID
 	local selector ---@type table? on the player's row
+	local cog ---@type table
 	local codeButtons ---@type table<string, table> on the rows of AIs, by name
 	local dialog ---@type table? the window that is open
 	local area ---@type table the text box in the window for the instructions
@@ -49,7 +50,7 @@ describe("MCP AI List, the lobby add-on", function()
 	before_each(function()
 		widget, listener, sent, rows, lobbyListeners, gameName = {}, nil, {}, {}, {}, ""
 		selector, dialog, clipboard, codeButtons = nil, nil, nil, {}
-		settings = {}
+		settings = { MCPPlayerHelp = 1 }
 		lobby = newLobby()
 		local AiListWindow = {
 			SetAllyTeam = function(self, allyTeam)
@@ -61,6 +62,7 @@ describe("MCP AI List, the lobby add-on", function()
 			lobby = lobby,
 			AddRow = function(_, buttons, rowID)
 				rows[rowID] = buttons[#buttons]
+				cog = buttons[1]
 			end,
 			AddAi = function(self, name, shortName, version, options)
 				local number = self.lobby.statuses[name .. " (1)"] and 2 or 1
@@ -111,6 +113,7 @@ describe("MCP AI List, the lobby add-on", function()
 				Chili = {
 					Image = { New = function() end },
 					Button = { New = newControl },
+					Checkbox = { New = newControl },
 					TextBox = { New = newControl },
 					Window = {
 						New = function(_, window)
@@ -154,7 +157,10 @@ describe("MCP AI List, the lobby add-on", function()
 			includes = {
 				["LuaMenu/mcp_bridge/client_names.lua"] = VFS.Include("modules/mcp_bridge/client_names.lua"),
 				["LuaMenu/mcp_bridge/codes.lua"] = VFS.Include("modules/mcp_bridge/codes.lua"),
-				["LuaMenu/mcp_bridge/client_setup.lua"] = VFS.Include("modules/mcp_bridge/client_setup.lua"),
+				["LuaMenu/mcp_bridge/client_setup.lua"] = {
+					GetMessage = VFS.Include("modules/mcp_bridge/client_setup.lua").GetMessage,
+					Get = function() end,
+				},
 				["LuaMenu/mcp_bridge/text_area.lua"] = {
 					New = function()
 						local text = ""
@@ -197,8 +203,11 @@ describe("MCP AI List, the lobby add-on", function()
 				SetConfigString = function(name, value)
 					settings[name] = value
 				end,
-				GetConfigInt = function(_, default)
-					return default
+				GetConfigInt = function(name, default)
+					return settings[name] or default
+				end,
+				SetConfigInt = function(name, value)
+					settings[name] = value
 				end,
 				SetClipboard = function(text)
 					clipboard = text
@@ -276,10 +285,12 @@ describe("MCP AI List, the lobby add-on", function()
 		return table.concat(texts, "\n")
 	end
 
-	local function press(caption)
+	---@param caption string
+	---@param isOn boolean? for a switch
+	local function press(caption, isOn)
 		for _, button in ipairs(dialog.shown) do
 			if button.caption == caption then
-				button.OnClick[1](button)
+				(button.OnChange or button.OnClick)[1](button, isOn)
 				return
 			end
 		end
@@ -505,6 +516,49 @@ describe("MCP AI List, the lobby add-on", function()
 			assert.is_nil(selector)
 			lobby.statuses.Chris.isSpectator = false
 			assert.are.equal("helper", read(1)[1].lobby.role)
+		end)
+	end)
+
+	describe("AI help for the player", function()
+		---@param isOn boolean
+		local function switchHelp(isOn)
+			openAiList(1)
+			cog.OnClick[1](cog)
+			press("AI help for me: a chat can command my own units", isOn)
+			widget:Update()
+		end
+
+		it("is off until the player turns it on", function()
+			settings.MCPPlayerHelp = nil
+			widget:Initialize()
+			selector = nil
+			connect(1, "red", "abc", true) -- asks to help
+			assert.is_nil(read(1)[2].lobby)
+			assert.is_nil(selector)
+			lobbyListeners.OnBattleAboutToStart()
+			assert.are.equal("none", lobby.modoptions.mcp_player_client)
+		end)
+
+		it("goes with its chat when turned off, and comes back with another code", function()
+			local code = getOwnCode()
+			connect(1, "red", code)
+			assert.are.equal("helper", read(1)[2].lobby.role)
+			switchHelp(false)
+			assert.are.equal(0, settings.MCPPlayerHelp)
+			assert.is_nil(selector)
+			assert.is_nil(read(1)[1].lobby)
+			press("AI help for me: a chat can command my own units", true)
+			assert.are.equal(1, settings.MCPPlayerHelp)
+			assert.are.equal(4, #getOwnCode())
+			assert.are_not.equal(code, getOwnCode())
+		end)
+
+		it("leaves the window for connecting a chat when turned off from there", function()
+			choose("Connect a chat...")
+			press("First time? Set up")
+			press("AI help for me: a chat can command my own units", false)
+			press("Back")
+			assert.is_nil(dialog)
 		end)
 	end)
 
