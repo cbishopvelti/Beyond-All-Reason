@@ -65,10 +65,13 @@ local HELPER_NEXT = "Once it has started, tell Claude in the chat what to do."
 local AI_NEXT = "If Claude has stopped waiting by then, tell it in the chat that the match has started."
 local INSTRUCTIONS_HELP = [[
 These tell the chat how to behave. It gets them when it joins, when the match starts, and when you change them before that.]]
+local HELP_CAPTION = "AI help for me: a chat can command my own units"
+local HELP_TOOLTIP = 'Shows "AI help" on your own row, with a code for the chat'
 local MOD_OPTION = "mcp_player_client"
 local SELECTOR_NAME = "mcpHelperSelector"
 local CODE_BUTTON_NAME = "mcpCodeButton"
 local PICKS_SECONDS = 0.5
+local PLAYER_HELP = "MCPPlayerHelp" -- engine setting, 1 if a chat may help the player
 
 ---@class McpLobbyClient
 ---@field clientKey string
@@ -213,21 +216,58 @@ local function addButton(dialog, x, width, caption, classname, onClick)
 	})
 end
 
+---A setting to turn on or off, which the engine keeps.
+---@param dialog table
+---@param bottom integer
+---@param setting string an engine setting, 1 for on and 0 for off
+---@param default 0|1
+---@param caption string
+---@param tooltip string
+---@param onChange fun()
+local function addSwitch(dialog, bottom, setting, default, caption, tooltip, onChange)
+	WG.Chili.Checkbox:New({
+		x = 15,
+		width = 490,
+		bottom = bottom,
+		height = 30,
+		boxalign = "right",
+		boxsize = 20,
+		caption = caption,
+		checked = Spring.GetConfigInt(setting, default) == 1,
+		objectOverrideFont = WG.Chobby.Configuration:GetFont(2),
+		tooltip = tooltip,
+		OnChange = {
+			function(_, isOn)
+				Spring.SetConfigInt(setting, isOn and 1 or 0)
+				onChange()
+				picksTimer = PICKS_SECONDS -- tell the clients at once
+			end,
+		},
+		parent = dialog,
+	})
+end
+
+---Gives the player's own row a code, or none while they have the help turned off.
+local function resetHelper()
+	helper = { clientKey = Spring.GetConfigInt(PLAYER_HELP, 0) == 1 and newCode() or nil }
+end
+
 ---How to connect an AI, with the settings to copy.
 ---@param onClose fun()?
 local function showSetup(onClose)
 	local gameName = getLobby():GetBattle(getLobby():GetMyBattleID()).gameName
 	local setup = ClientSetup.Get(gameName, getPort())
-	local dialog, close = openDialog(640, 400, onClose)
+	local dialog, close = openDialog(640, 435, onClose)
 	local text = WG.Chili.TextBox:New({
 		x = 15,
 		right = 15,
 		y = 15,
-		bottom = 90,
+		bottom = 125,
 		objectOverrideFont = WG.Chobby.Configuration:GetFont(2),
 		text = setup and string.format(SETUP_HELP, getPort()) or NO_SERVER,
 		parent = dialog,
 	})
+	addSwitch(dialog, 80, PLAYER_HELP, 0, HELP_CAPTION, HELP_TOOLTIP, resetHelper)
 	if setup then
 		addButton(dialog, "0%", "38%", "Copy for Claude Desktop", "action_button", function()
 			Spring.SetClipboard(setup.desktop)
@@ -476,7 +516,8 @@ end
 ---The button that opens the setup, as the lobby's own for the options of an AI.
 ---@param window table
 local function newSetupButton(window)
-	local tooltip = "Connect an AI over MCP: how to, with settings to copy for Claude Desktop and Claude Code."
+	local tooltip =
+		"Connect an AI over MCP, with settings to copy for Claude Desktop and Claude Code. Or get AI help yourself."
 	local button = newButton("80%", "20%", tooltip, function()
 		window:HideWindow()
 		showSetup()
@@ -555,7 +596,8 @@ local function updateSelector()
 	local lobby = getLobby()
 	local myName = lobby:GetMyUserName()
 	local status = myName and lobby:GetUserBattleStatus(myName)
-	if not status or status.isSpectator or not WG.UserHandler then
+	local isOff = Spring.GetConfigInt(PLAYER_HELP, 0) == 0
+	if isOff or not status or status.isSpectator or not WG.UserHandler then
 		if selector then
 			selector:Dispose()
 			selector = nil
@@ -745,7 +787,7 @@ function widget:Initialize()
 		widgetHandler:RemoveWidget(widget)
 		return
 	end
-	helper = { clientKey = newCode() }
+	resetHelper()
 	-- The lobby calls this each time it opens the window, which it otherwise keeps.
 	local AiListWindow = WG.Chobby.AiListWindow
 	originalSetAllyTeam = AiListWindow.SetAllyTeam

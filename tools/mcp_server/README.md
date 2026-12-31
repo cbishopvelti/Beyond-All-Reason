@@ -68,9 +68,11 @@ give the folder at the end of the command. It copies nine files into `LuaMenu`, 
 `LuaMenu/Config/IGL_data.lua`, which lets the lobby load every widget in `LuaMenu/Widgets`. Run it again after updating
 the repository. To remove the add-on, delete `LuaMenu/Widgets/gui_mcp_ai_list.lua` and `LuaMenu/mcp_bridge`.
 
-In a skirmish, your own row and the row of each AI over MCP then show a code, such as `4827`. To connect a chat:
+In a skirmish, the row of each AI over MCP then shows a code, such as `4827`. Your own row has one too once you turn on help
+for yourself: press Add AI, then the cog beside "AI over MCP", and tick "AI help for me". It is off at first, and the lobby
+remembers it. To connect a chat:
 
-1. To have it help you, open "AI help" on your row and choose "Connect a chat...". To have it play as an AI, press Add AI
+1. To have it help you, turn that on, open "AI help" on your row and choose "Connect a chat...". To have it play as an AI, press Add AI
    on either team and choose "AI over MCP".
 2. Press "Copy message", paste it in a chat and send it: `Join my Beyond All Reason game with the code 4827 to help
    me.`
