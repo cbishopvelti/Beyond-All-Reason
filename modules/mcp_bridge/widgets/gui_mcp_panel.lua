@@ -53,6 +53,7 @@ local mathMax = math.max
 local mathMin = math.min
 local isInRect = math.isInRect
 
+local MAY_WRITE_SETTING = "MCPNewScripts" -- read by the gadget
 local BLUR_NAME = "mcppanel"
 local WARNING_SOUND = "sounds/ui/warning1.wav"
 local CLICK_SOUND = "LuaUI/Sounds/buildbar_waypoint.wav"
@@ -142,6 +143,13 @@ local function getSetup()
 			end,
 		},
 	}
+	local mayWrite = Spring.GetConfigInt(MAY_WRITE_SETTING, 1) ~= 0
+	table.insert(list, 1, {
+		text = BAR.I18N("ui.mcpPanel.newScripts." .. (mayWrite and "on" or "off")),
+		act = function()
+			Spring.SetConfigInt(MAY_WRITE_SETTING, mayWrite and 0 or 1)
+		end,
+	})
 	if not isSetupOpen then
 		return list, {}
 	end

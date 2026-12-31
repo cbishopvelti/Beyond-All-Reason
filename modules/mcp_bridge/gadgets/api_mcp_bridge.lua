@@ -99,6 +99,7 @@ local Flights = require("modules/mcp_bridge/missile_flights")
 local Groups = require("modules/mcp_bridge/groups")
 local Orders = require("modules/mcp_bridge/orders")
 local Queries = require("modules/mcp_bridge/queries")
+local Scripts = require("modules/mcp_bridge/scripts/runner")
 local UnitIdleStates = require("modules/unit_idle_states")
 local UnitKinds = require("modules/mcp_bridge/unit_kinds")
 local Updates = require("modules/mcp_bridge/updates")
@@ -116,6 +117,9 @@ local PLANNED_DEATHS = {}
 for _, name in ipairs({ "Reclaimed", "ConstructionDecay", "FactoryCancel", "KilledByLua" }) do
 	PLANNED_DEATHS[Game.envDamageTypes[name]] = true
 end
+
+local SCRIPT_MILLISECONDS = 2 -- for the scripts of all teams, in one frame
+local MAY_WRITE_SETTING = "MCPNewScripts" -- 0 keeps clients from writing scripts
 
 local MINOR_KINDS = { economy = true, building = true }
 
@@ -141,6 +145,7 @@ local EVENT_CALLINS = {
 ---@field updates McpUpdates
 ---@field factoryExits McpFactoryExits
 ---@field groups McpGroups
+---@field scripts McpScripts
 ---@field wasIdle table<UnitID, boolean>
 ---@field lastSpotted table<UnitID, integer> frame at which an enemy last came into sight
 ---@field isGameOverSent boolean
@@ -149,8 +154,8 @@ local EVENT_CALLINS = {
 local views = {} ---@type table<TeamID, McpTeamView>
 local isRecording = false
 local flights = Flights.new()
--- LuaUI and its seats come back after a reload, and nobody would tell the clients that their groups are gone.
-local groupsBeforeReload = {} ---@type table<TeamID, McpGroups>
+-- LuaUI and its seats come back after a reload, and nobody would tell the clients that their groups and scripts are gone.
+local viewsBeforeReload = {} ---@type table<TeamID, McpTeamView>
 
 local workerDefIDs = {} ---@type UnitDefID[] builders and factories
 for unitDefID in pairs(UnitDefs) do
@@ -197,14 +202,15 @@ end
 local function newView(seat)
 	local teamID = seat.teamID
 	local updates ---@type McpUpdates
-	local groups = groupsBeforeReload[teamID] or Groups.new(teamID)
-	groups:connect({
-		isIdle = isIdle,
-		record = function(event)
-			local frame = Spring.GetGameFrame() -- it returns a second value, which `record` must not get
-			updates:record(event, frame)
-		end,
-	})
+	local earlier = viewsBeforeReload[teamID] or {}
+	local groups = earlier.groups or Groups.new(teamID)
+	local function record(event)
+		local frame = Spring.GetGameFrame() -- it returns a second value, which `record` must not get
+		updates:record(event, frame)
+	end
+	groups:connect({ isIdle = isIdle, record = record })
+	local scripts = earlier.scripts or Scripts.new(teamID, groups)
+	scripts:connect(record)
 	updates = Updates.new({
 		getSummary = function()
 			return getSummary(teamID, groups)
@@ -226,6 +232,7 @@ local function newView(seat)
 		updates = updates,
 		factoryExits = FactoryExits.new(),
 		groups = groups,
+		scripts = scripts,
 		wasIdle = {},
 		lastSpotted = {},
 		isGameOverSent = false,
@@ -244,7 +251,7 @@ local function followSeats(seats)
 		end
 	end
 	views = current
-	groupsBeforeReload = {}
+	viewsBeforeReload = {}
 
 	local shouldRecord = next(views) ~= nil
 	if shouldRecord ~= isRecording then
@@ -280,6 +287,21 @@ end
 
 function methods.list_groups(teamID, params)
 	return views[teamID].groups:list(params)
+end
+
+function methods.run_script(teamID, params)
+	if Spring.GetConfigInt(MAY_WRITE_SETTING, 1) == 0 then
+		return nil, "The player does not let you write scripts. Use set_group and give_orders instead"
+	end
+	return views[teamID].scripts:run(params)
+end
+
+function methods.stop_script(teamID, params)
+	return views[teamID].scripts:stop(params)
+end
+
+function methods.list_scripts(teamID)
+	return views[teamID].scripts:list()
 end
 
 function methods.set_updates(teamID, params)
@@ -325,14 +347,20 @@ local function recordUnit(view, name, unitID, attacker)
 	local unitDefID = Spring.GetUnitDefID(unitID)
 	local x, _, z = Spring.GetUnitPosition(unitID)
 	if unitDefID and x then
-		view.updates:record({
+		local event = {
 			event = name,
 			unit_id = unitID,
 			name = UnitDefs[unitDefID].name,
 			x = math.floor(x),
 			z = math.floor(z),
 			attacker = attacker,
-		}, Spring.GetGameFrame(), name == "under_attack" and MINOR_KINDS[UnitKinds.GetKind(unitDefID)])
+		}
+		view.scripts:onEvent(event)
+		view.updates:record(
+			event,
+			Spring.GetGameFrame(),
+			name == "under_attack" and MINOR_KINDS[UnitKinds.GetKind(unitDefID)]
+		)
 	end
 end
 
@@ -527,11 +555,9 @@ function gadget:Update()
 	-- the widget comes and goes; without it nobody has a seat
 	if not Script.LuaUI("McpTake") then
 		if isRecording then
-			local groups = table.map(views, function(view)
-				return view.groups
-			end)
+			local earlier = views
 			followSeats({})
-			groupsBeforeReload = groups
+			viewsBeforeReload = earlier
 		end
 		return
 	end
@@ -543,6 +569,10 @@ function gadget:Update()
 end
 
 function gadget:GameFrame(frame)
+	local count = table.count(views)
+	for _, view in pairs(views) do
+		try(view, view.scripts.tick, view.scripts, frame, SCRIPT_MILLISECONDS / count)
+	end
 	if frame % GAME_SPEED == 0 then
 		for _, flight in ipairs(flights:takeEnded(frame)) do
 			for _, view in pairs(views) do

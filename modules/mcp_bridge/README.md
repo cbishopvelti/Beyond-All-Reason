@@ -36,6 +36,8 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 | `orders.lua` | Methods that act |
 | `groups.lua` | A client's groups of units, with `set_group` and `list_groups` |
 | `standing_orders.lua`, `standing_orders/` | The kinds of standing orders, a file for each |
+| `scripts/runner.lua` | The scripts that a client writes: what they may call, and when they run |
+| `scripts/sandbox.lua` | Runs one script, cut off from the rest of the game |
 | `order_names.lua` | What a unit is doing, in the names of `give_orders` |
 | `order_message.lua` | An order on its way from unsynced to synced code |
 | `game_speed.lua` | `set_game_speed`, which the widget runs itself |
@@ -193,6 +195,9 @@ the same area merge until they are sent, and `count` says how many there were.
 | `standing_order_fired` | `group`, `order` (its kind), `count`, `names`, `x`, `z`: units that a standing order set in motion, such as those that retreat or buildings to be replaced |
 | `standing_order_ended` | `group`, `order`, `reason` |
 | `group_empty` | `group`: its last unit is gone, and no factory feeds it. Its standing orders stay |
+| `script_message` | `group`, `text`: what a script tells |
+| `script_failed` | `group`, `error`, with the line: the script has stopped |
+| `script_ended` | `group`, `problem` as in `list_scripts`: the script has reached its end |
 | `missile_ready` | `unit_id`, `name`, `ready` (count): a unit has built a missile that is launched by order |
 | `missile_launched` | `unit_id`, `name`, `target_x`, `target_z`, `ready` (those left) |
 | `missile_result` | `unit_id`, `name`, `result` (`landed` or `intercepted`), `x`, `z` where it ended, `destroyed` (`{name: count}`, what the team saw it destroy) |
@@ -206,7 +211,7 @@ there were others.
 The server shortens updates for the LLM: see its [README](../../tools/mcp_server/README.md#updates).
 
 Defaults: `interval_seconds` 60, `min_gap_seconds` 20, `wake_on` `game_start`, `game_over`, `under_attack`,
-`unit_idle`, `unit_destroyed`, `factory_blocked`, `standing_order_ended`, `group_empty`, and the missile and nuke events. An `under_attack` that hit only unarmed buildings and economy wakes from
+`unit_idle`, `unit_destroyed`, `factory_blocked`, `standing_order_ended`, `group_empty`, and the script, missile and nuke events. An `under_attack` that hit only unarmed buildings and economy wakes from
 its third hit on.
 
 ## Methods
@@ -236,6 +241,7 @@ turrets find their own work, so they are never reported idle.
 | `list_build_options` | `unit_id` | `options`: `name`, `title`, `kind`, `metal_cost`, `energy_cost`, `tech_level` |
 | `find_build_position` | `name`, `x`, `z`, `radius` (default 600, max 2000), `facing` (0 to 3, default 0) | `x`, `z`, `facing` of the nearest legal position that overlaps no building your builders have queued. Extractors go to the nearest free spot |
 | `list_groups` | `group` | `groups`, as [below](#groups-and-standing-orders); only the named one, with unit IDs, when `group` is given |
+| `list_scripts` | | `running`: `group`, `units` (how many it may command now), `seconds` since its start, `slowest_ms` in one frame, and `problem`, why its last failed order failed |
 | `list_features` | `x`, `z`, `radius`, `detail` (`areas`, `features`; default `areas`), `limit` (of areas or features; default 50, max 500) | `areas`: `x`, `z` and `radius` of a circle around the features, `count`, `metal`, `energy`, `wrecks` (`{name: count}` of the units that can be resurrected). Or `features`: `feature_id`, `name`, `x`, `z`, `metal`, `energy`, `resurrectable` (unit name). `total` (features), `truncated` |
 
 #### The strategy guide
@@ -259,6 +265,8 @@ estimates without a source.
 | --- | --- | --- |
 | `give_orders` | `orders`, a list of up to 100 | `results`, one per order in the same sequence: `ok`, `units` (count), `error`, `skipped`, the IDs that are dead or not the team's, `retreating`, how many of a `group` were left out, and `places` of a `build` order, the `[x, z]` of each building |
 | `set_group` | `group`, `add`, `remove`, `join_from`, `join_kind`, `retreat`, `attack_when_gathered`, `defend`, `scout`, `avoid_guns`, `balance_economy`, `rebuild`, `claim_metal`, `reclaim`, `cancel`, `disband` | The group, as [below](#groups-and-standing-orders), and `skipped` for the IDs in `add` that are dead or not the team's |
+| `run_script` | `group`, `code` (Lua, up to 16000 characters), `args` (an object) | `group`, `state` (`running` or `ended`), `problem`. An error, with the line, when the script fails before its first pause. See [below](#scripts) |
+| `stop_script` | `group` | `group`, `state` (`stopped`) |
 | `set_updates` | `interval_seconds` (5 to 600), `min_gap_seconds` (1 to 120), `wake_on` (event names); each optional | The settings now in force |
 | `set_game_speed` | `speed` (0.1 to 20), `paused` (boolean); each optional | `requested`, the params as applied. Refused while more than one client has a team, or the client plays another team than the local player's while that player is in the game |
 
@@ -391,7 +399,33 @@ Each group in the results has:
 | `join_from`, `join_kind` | Present when factories feed the group |
 | `standing_orders` | By kind, the fields it was given and how far it is: `retreating` (unit IDs), `gathered` and `on_the_way`, `defenders` and `fighting`, `buildings` (count) and `missing`, `under_way` with `open_spots`, `wrecks_left` or `overdue` places, `guns` known and units `held`, `built` and `building`, and `waiting_for`, why nothing happens |
 
+`script` is `true` while a script commands the group.
+
 Groups belong to the client's seat. They last until the client leaves the team, and survive a reload of LuaUI.
+
+### Scripts
+
+For what no standing order does, a client writes a script in Lua and runs it for one of its groups. The description of
+`run_script` in the server's `tools.py` tells the LLM what a script may call. Scripts last as long as groups do.
+
+What keeps a script in bounds:
+
+- It is a coroutine with an environment of its own, which has no files, engine, `require`, `loadstring`, metatables or
+  `pcall`. Tables pass between it and the game as copies.
+- It stops with an error after 500000 instructions or 16 MiB between two pauses. A debug hook counts them. It cannot
+  interrupt a C function, so string patterns, `rep` and `table.concat` are missing, and text methods such as `("a"):rep`
+  are replaced while a script runs.
+- It pauses until the next frame when a call to the game ends more than 1 ms after its turn began. The scripts of all teams
+  share 2 ms in a frame, and those left over go first in the next.
+- It reads through the same queries as its client, within `CallAsTeam`, and orders only units of its group, at most 100
+  orders a second. It sends its client at most 5 messages a minute.
+
+A direct order wins over a script as it does over a standing order. `retreat` goes on beside a script, and so does
+`avoid_guns`, which lets the script have a unit back once it has turned round. A group with another standing order takes
+no script, and a group with a script no other standing order.
+
+The player can keep clients from writing scripts, with a button in the panel: the engine setting `MCPNewScripts`, 0 for no.
+Scripts that run already go on.
 
 ## Text from the game
 
