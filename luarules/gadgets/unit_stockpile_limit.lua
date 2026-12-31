@@ -93,18 +93,6 @@ if gadgetHandler:IsSyncedCode() then
 		end
 	end
 
-	---For other gadgets, whose own stockpile commands leave the target as it is.
-	---@param unitID UnitID
-	---@param count integer
-	function GG.SetStockpileTarget(unitID, count)
-		local unitDefID = Spring.GetUnitDefID(unitID)
-		local limit = unitStockpileLimit[unitDefID]
-		if limit then
-			StockpileDesiredTarget[unitID] = mathClamp(count, 0, limit)
-			UpdateStockpile(unitID, unitDefID)
-		end
-	end
-
 	function gadget:AllowCommand(
 		unitID,
 		unitDefID,

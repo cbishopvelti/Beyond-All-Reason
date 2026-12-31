@@ -147,15 +147,14 @@ if gadgetHandler:IsSyncedCode() then
 		local t = Spring.GetTeamList()
 		for _, teamID in ipairs(t) do
 			if select(4, Spring.GetTeamInfo(teamID, false)) then -- is AI?
-				local luaAI = Spring.GetTeamLuaAI(teamID) or ""
-				local name
-				if luaAI == "MCPAI" then
-					-- the player picked it by name in the lobby, which adds a number: "claude-code (1)"
-					name = select(2, Spring.GetAIInfo(teamID)):gsub("%s*%(%d+%)$", "")
-				else
-					name = getName(teamID, string.find(luaAI, "Raptors"), string.find(luaAI, "Scavenger"))
-				end
-				Spring.SetGameRulesParam("ainame_" .. teamID, name)
+				Spring.SetGameRulesParam(
+					"ainame_" .. teamID,
+					getName(
+						teamID,
+						string.find(Spring.GetTeamLuaAI(teamID) or "", "Raptors"),
+						string.find(Spring.GetTeamLuaAI(teamID) or "", "Scavenger")
+					)
+				)
 			end
 		end
 		gadgetHandler:RemoveGadget(self)
