@@ -13,6 +13,7 @@ describe("MCP AI List, the lobby add-on", function()
 	local dialog ---@type table? the window that is open
 	local area ---@type table the text box in the window for the instructions
 	local clipboard ---@type string?
+	local scriptsClosed ---@type fun() called as the window with the scripts would
 	local settings = {} ---@type table<string, string>
 	local lobbyListeners ---@type table<string, function>
 	local gameName ---@type string empty in the menu
@@ -160,6 +161,11 @@ describe("MCP AI List, the lobby add-on", function()
 				["LuaMenu/mcp_bridge/client_setup.lua"] = {
 					GetMessage = VFS.Include("modules/mcp_bridge/client_setup.lua").GetMessage,
 					Get = function() end,
+				},
+				["LuaMenu/mcp_bridge/scripts_window.lua"] = {
+					Show = function(_, onClose)
+						scriptsClosed = onClose
+					end,
 				},
 				["LuaMenu/mcp_bridge/text_area.lua"] = {
 					New = function()
@@ -551,6 +557,18 @@ describe("MCP AI List, the lobby add-on", function()
 			assert.are.equal(1, settings.MCPPlayerHelp)
 			assert.are.equal(4, #getOwnCode())
 			assert.are_not.equal(code, getOwnCode())
+		end)
+
+		it("opens the scripts from the setup, and goes back there", function()
+			settings.MCPPlayerHelp = 1
+			cog.OnClick[1](cog)
+			press("AIs may write new scripts during a match", false)
+			assert.are.equal(0, settings.MCPNewScripts)
+			press("Scripts")
+			assert.is_nil(dialog)
+			scriptsClosed()
+			press("Close")
+			assert.is_nil(dialog)
 		end)
 
 		it("leaves the window for connecting a chat when turned off from there", function()

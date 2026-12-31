@@ -12,10 +12,13 @@ describe("MCP bridge scripts", function()
 	local secondsPerQuery ---@type number
 	local canScript ---@type string? why not
 	local isScripted ---@type table<string, boolean>
+	local saved ---@type table<string, table> the scripts in the library
+	local recorded ---@type table<string, table<string, integer>>
 
 	before_each(function()
 		mine, given, events, frame, milliseconds = { 1, 2 }, {}, {}, 3000, 0
 		secondsPerQuery, canScript, isScripted = 0, nil, {}
+		saved, recorded = {}, {}
 		local env = SpecEnv.new({
 			Game = { gameSpeed = 30 },
 			Spring = {
@@ -88,15 +91,37 @@ describe("MCP bridge scripts", function()
 				return mine
 			end,
 			onScriptOrder = function() end,
+			getScriptGroup = function(_, unitID)
+				return table.contains(mine, unitID) and next(isScripted) or nil
+			end,
 		}
-		scripts = Scripts.new(MY_TEAM, groups)
+		local library = {
+			get = function(name)
+				return saved[name]
+			end,
+			checkSave = function(name)
+				return name == "taken" and "It is not yours" or nil
+			end,
+			save = function(name, description, code)
+				saved[name] = { name = name, description = description, code = code, isEnabled = true }
+			end,
+			addRecords = function(changes)
+				for name, fields in pairs(changes) do
+					local record = table.ensureTable(recorded, name)
+					for field, change in pairs(fields) do
+						record[field] = (record[field] or 0) + change
+					end
+				end
+			end,
+		}
+		scripts = Scripts.new(MY_TEAM, groups, library)
 		scripts:connect(function(event)
 			events[#events + 1] = event
 		end)
 	end)
 
 	local function run(code, args, group)
-		return scripts:run({ group = group or "army", code = code, args = args })
+		return scripts:run({ group = group or "army", name = "test", code = code, args = args })
 	end
 
 	local function tick(frames)
@@ -114,7 +139,7 @@ describe("MCP bridge scripts", function()
 
 	it("gives orders for its own units, and waits between them", function()
 		assert.are.same(
-			{ group = "army", state = "running" },
+			{ group = "army", script = "test", state = "running" },
 			run(
 				[[
 				give_orders({ command = "move", x = args.x, z = 1 })
@@ -128,20 +153,24 @@ describe("MCP bridge scripts", function()
 		assert.are.equal(1, #given)
 		tick(1)
 		assert.are.same({ 2 }, given[2].unit_ids)
-		assert.are.same({ { event = "script_ended", group = "army" } }, events)
+		assert.are.same({ { event = "script_ended", group = "army", script = "test" } }, events)
 		assert.is_false(isScripted.army)
 	end)
 
 	it("tells what is wrong, and in which line", function()
 		assert.matches("script:2:", failure("local a = 1\nlocal b = = 2"))
 		assert.matches("script:2: attempt to index", failure("local a\nlocal b = a.x"))
-		assert.matches("script:1: get_unit: Unit is not visible", failure("get_unit({ unit_id = 9 })"))
+		assert.matches("script:1: get_unit: it takes a unit ID", failure("get_unit({ name = 9 })"))
 		assert.matches("script:1: wait_for: there is no event dinner", failure('wait_for("dinner")'))
 		assert.matches("no other group", failure('give_orders({ command = "stop", group = "b" })'))
+		run("assert(get_unit({ unit_id = 9 }) == nil)") -- it may have died, which is no mistake
 		run("wait(1)\nerror('late')")
 		tick(30)
-		assert.are.same({ { event = "script_failed", group = "army", error = "script:2: late" } }, events)
-		assert.are.same({ running = {} }, scripts:list())
+		assert.are.same(
+			{ { event = "script_failed", group = "army", script = "test", error = "script:2: late" } },
+			events
+		)
+		assert.are.same({}, scripts:list())
 	end)
 
 	it("stops scripts that would freeze the game", function()
@@ -216,7 +245,7 @@ describe("MCP bridge scripts", function()
 		milliseconds = 0
 		tick(3)
 		assert.are.equal(9, milliseconds)
-		assert.are.equal(3, #scripts:list().running)
+		assert.are.equal(3, #scripts:list())
 	end)
 
 	it("limits orders and messages", function()
@@ -235,7 +264,7 @@ describe("MCP bridge scripts", function()
 
 	it("says why orders failed", function()
 		run([[give_orders({ command = "fly" }) wait(100)]])
-		assert.are.equal("Unknown command: fly", scripts:list().running[1].problem)
+		assert.are.equal("Unknown command: fly", scripts:list()[1].problem)
 		mine = {}
 		assert.is_nil(run([[give_orders({ command = "fly" }) wait(100)]]).problem)
 	end)
@@ -258,8 +287,52 @@ describe("MCP bridge scripts", function()
 		run("while true do wait(1) end")
 		isScripted.army = nil -- the group was disbanded
 		tick(60)
-		assert.are.same({ running = {} }, scripts:list())
+		assert.are.same({}, scripts:list())
 		canScript = "no such group"
 		assert.are.equal("no such group", failure("wait(1)"))
+	end)
+
+	it("keeps new scripts in the library, and runs those by name", function()
+		scripts:run({
+			group = "army",
+			name = "go",
+			description = "Goes",
+			code = "tell(args.word)",
+			args = { word = "a" },
+		})
+		assert.are.equal("Goes", saved.go.description)
+		assert.are.equal("running", scripts:run({ group = "army", name = "go", args = { word = "b" } }) and "running")
+		assert.are.equal("b", events[#events].text)
+		failure("local = 1")
+		assert.is_nil(saved.test) -- it does not even compile
+		for name, message in pairs({ taken = "not yours", ["x" .. ("x"):rep(40)] = "40 characters" }) do
+			assert.matches(message, select(2, scripts:run({ group = "army", name = name, code = "wait(1)" })))
+		end
+		assert.matches("no script nope", select(2, scripts:run({ group = "army", name = "nope" })))
+		saved.go.isEnabled = false
+		assert.matches("turned the script go off", select(2, scripts:run({ group = "army", name = "go" })))
+	end)
+
+	it("records how a script did", function()
+		run("while true do wait(1) end")
+		scripts:onKill(1, 50.5)
+		scripts:onKill(99, 1000) -- not a unit of the script
+		scripts:onLoss(2, 20)
+		assert.are.same({}, recorded)
+		tick(900)
+		assert.are.same({ runs = 1, matches = 1, destroyed = 50, losses = 20 }, recorded.test)
+		run("wait(1) error('x')")
+		tick(30)
+		scripts:onGameOver(true)
+		assert.are.same({ runs = 2, matches = 1, failed = 1, won = 1, destroyed = 50, losses = 20 }, recorded.test)
+	end)
+
+	it("tells the client when the player stops a script", function()
+		run("while true do wait(1) end")
+		scripts:onStoppedByPlayer("nobody")
+		assert.are.same({}, events)
+		scripts:onStoppedByPlayer("army")
+		assert.matches("player stopped it", events[1].problem)
+		assert.are.same({}, scripts:list())
 	end)
 end)

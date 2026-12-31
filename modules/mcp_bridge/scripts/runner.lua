@@ -13,10 +13,11 @@ local MAX_ORDERS_PER_SECOND = 100
 -- What a loop tells must not fill the LLM's context.
 local MAX_MESSAGES, MESSAGES_FRAMES = 5, 60 * GAME_SPEED
 local MAX_MESSAGE_LENGTH = 200
+local MAX_NAME_LENGTH = 40
+local SAVE_FRAMES = 30 * GAME_SPEED
 
 local QUERIES = {
 	"get_summary",
-	"get_unit",
 	"get_unit_type",
 	"get_path",
 	"list_units",
@@ -34,8 +35,15 @@ local EVENTS = {
 -- What a script orders is no direct order, which would take the units from it.
 local NO_GROUPS = { onDirectOrder = function() end } --[[@as McpGroups]]
 
+---@class McpScriptsLibrary how the scripts of all clients are kept, in LuaUI
+---@field get fun(name: string): McpLibraryScript?
+---@field checkSave fun(name: any, code: string): string? err whether a client may keep the code under the name
+---@field save fun(name: string, description: string?, code: string): string? err
+---@field addRecords fun(changes: table<string, table<string, integer>>)
+
 ---@class McpScript
 ---@field group string
+---@field name string
 ---@field sandbox McpSandbox
 ---@field startedFrame integer
 ---@field wakeFrame number
@@ -53,15 +61,28 @@ local NO_GROUPS = { onDirectOrder = function() end } --[[@as McpGroups]]
 ---@field private teamID TeamID
 ---@field private groups McpGroups
 ---@field private record fun(event: table)
+---@field private library McpScriptsLibrary
 ---@field private byGroup table<string, McpScript>
+---@field private usedNames table<string, true> what ran in this match
+---@field private changes table<string, table<string, integer>> what the library has yet to add to the records, by name
+---@field private savedFrame integer
 local Scripts = {}
 Scripts.__index = Scripts
 
 ---@param teamID TeamID
 ---@param groups McpGroups
+---@param library McpScriptsLibrary
 ---@return McpScripts
-function Scripts.new(teamID, groups)
-	return setmetatable({ teamID = teamID, groups = groups, byGroup = {} }, Scripts)
+function Scripts.new(teamID, groups, library)
+	return setmetatable({
+		teamID = teamID,
+		groups = groups,
+		library = library,
+		byGroup = {},
+		usedNames = {},
+		changes = {},
+		savedFrame = 0,
+	}, Scripts)
 end
 
 ---To be called before anything else.
@@ -167,6 +188,7 @@ function Scripts:tell(script, text)
 	self.record({
 		event = "script_message",
 		group = script.group,
+		script = script.name,
 		text = tostring(text):sub(1, MAX_MESSAGE_LENGTH),
 	})
 	return true
@@ -184,6 +206,14 @@ function Scripts:getFunctions(script)
 			end
 			return Queries[name](self.teamID, params or {})
 		end
+	end
+	functions.get_unit = function(params)
+		local unitID = type(params) == "table" and params.unit_id or params
+		if type(unitID) ~= "number" then
+			return nil, "it takes a unit ID, as in get_unit({unit_id = 5})"
+		end
+		-- a unit that is gone or out of sight is no mistake, and scripts cannot catch errors
+		return (Queries.get_unit(self.teamID, { unit_id = unitID }))
 	end
 	functions.my_units = function()
 		return self.groups:getScripted(script.group)
@@ -204,7 +234,7 @@ function Scripts:getFunctions(script)
 end
 
 ---Starts a script, in place of the one that the group had.
----@param params table
+---@param params table with the `code`, or only the `name` of a script in the library
 ---@return table? result
 ---@return string? err
 function Scripts:run(params)
@@ -216,13 +246,31 @@ function Scripts:run(params)
 		return nil, "args must be an object"
 	elseif not self.byGroup[group] and table.count(self.byGroup) >= MAX_SCRIPTS then
 		return nil, "You run " .. MAX_SCRIPTS .. " scripts already; stop one"
+	elseif type(params.name) ~= "string" or #params.name > MAX_NAME_LENGTH then
+		return nil, "name must have up to " .. MAX_NAME_LENGTH .. " characters"
 	end
 	local frame = Spring.GetGameFrame()
 	if frame <= 0 then
 		return nil, "The game has not started"
 	end
+	local code = params.code
+	if code ~= nil then
+		local saveErr = self.library.checkSave(params.name, code)
+		if saveErr then
+			return nil, saveErr
+		end
+	else
+		local saved = self.library.get(params.name)
+		if not saved then
+			return nil, "The library has no script " .. params.name .. ". Give its code, or see list_scripts"
+		elseif not saved.isEnabled then
+			return nil, "The player turned the script " .. params.name .. " off"
+		end
+		code = saved.code
+	end
 	local script = {
 		group = group,
+		name = params.name,
 		startedFrame = frame,
 		wakeFrame = frame,
 		orders = 0,
@@ -235,19 +283,81 @@ function Scripts:run(params)
 		return script.orders >= MAX_ORDERS_PER_SECOND or getMilliseconds(script.sliceStart) > MAX_SLICE
 	end
 	local sandbox, syntaxErr =
-		Sandbox.new(params.code, self:getFunctions(script), { args = params.args or {} }, EVENTS, shouldPause)
+		Sandbox.new(code, self:getFunctions(script), { args = params.args or {} }, EVENTS, shouldPause)
 	if not sandbox then
 		return nil, syntaxErr
 	end
 	script.sandbox = sandbox
 	self.byGroup[group] = script
+	local notSaved = params.code and self.library.save(params.name, params.description, code)
+	self:count(script.name, "runs", 1)
+	if not self.usedNames[script.name] then
+		self.usedNames[script.name] = true
+		self:count(script.name, "matches", 1)
+	end
 	self.groups:setScripted(group, true)
 	-- its first steps, so that most mistakes show in the answer to the call that made them
 	local state, reason = self:step(script, frame)
 	if state == "failed" then
 		return nil, reason
 	end
-	return { group = group, state = state == "ended" and "ended" or "running", problem = script.problem }
+	return {
+		group = group,
+		script = script.name,
+		state = state == "ended" and "ended" or "running",
+		problem = script.problem,
+		not_saved = notSaved,
+	}
+end
+
+---@private
+---@param name string
+---@param field string of the record
+---@param change number
+function Scripts:count(name, field, change)
+	local changes = table.ensureTable(self.changes, name)
+	changes[field] = (changes[field] or 0) + math.floor(change)
+end
+
+---@private
+function Scripts:saveRecords()
+	if next(self.changes) then
+		self.library.addRecords(self.changes)
+		self.changes = {}
+	end
+end
+
+---@param hasWon boolean
+function Scripts:onGameOver(hasWon)
+	for name in pairs(self.usedNames) do
+		self:count(name, hasWon and "won" or "lost", 1)
+	end
+	self:saveRecords()
+end
+
+---@private
+---@param unitID UnitID
+---@param field "destroyed"|"losses"
+---@param metal number
+function Scripts:countMetal(unitID, field, metal)
+	local group = self.groups:getScriptGroup(unitID)
+	local script = group and self.byGroup[group]
+	if script then
+		self:count(script.name, field, metal)
+	end
+end
+
+---@param attackerID UnitID one of the team's
+---@param metal number in what it destroyed
+function Scripts:onKill(attackerID, metal)
+	self:countMetal(attackerID, "destroyed", metal)
+end
+
+---To be called before the unit's group forgets it.
+---@param unitID UnitID one of the team's
+---@param metal number
+function Scripts:onLoss(unitID, metal)
+	self:countMetal(unitID, "losses", metal)
 end
 
 ---@param params table
@@ -261,6 +371,20 @@ function Scripts:stop(params)
 	return { group = params.group, state = "stopped" }
 end
 
+---@param group string
+function Scripts:onStoppedByPlayer(group)
+	local script = self.byGroup[group]
+	if script then
+		self:remove(group)
+		self.record({
+			event = "script_ended",
+			group = group,
+			script = script.name,
+			problem = "The player stopped it. Do not start it again unless they ask",
+		})
+	end
+end
+
 ---@private
 ---@param group string
 function Scripts:remove(group)
@@ -268,20 +392,21 @@ function Scripts:remove(group)
 	self.groups:setScripted(group, false)
 end
 
----@return table
+---@return table[] running
 function Scripts:list()
 	local rows = {}
 	for i, group in ipairs(table.sortedKeys(self.byGroup)) do
 		local script = self.byGroup[group]
 		rows[i] = {
 			group = group,
+			script = script.name,
 			units = #self.groups:getScripted(group),
 			seconds = math.floor((Spring.GetGameFrame() - script.startedFrame) / GAME_SPEED),
 			slowest_ms = math.ceil(script.slowest * 10) / 10,
 			problem = script.problem,
 		}
 	end
-	return { running = rows }
+	return rows
 end
 
 ---@private
@@ -307,6 +432,9 @@ function Scripts:step(script, frame)
 			script.wakeFrame = math.max(script.wakeFrame, (second + 1) * GAME_SPEED)
 		end
 	else
+		if state == "failed" then
+			self:count(script.name, "failed", 1)
+		end
 		self:remove(script.group)
 	end
 	return state, result
@@ -316,6 +444,11 @@ end
 ---@param frame integer
 ---@param milliseconds number that all scripts together may take; those left over go first in the next frame
 function Scripts:tick(frame, milliseconds)
+	-- a match can end without notice, when the player leaves
+	if frame - self.savedFrame >= SAVE_FRAMES then
+		self.savedFrame = frame
+		self:saveRecords()
+	end
 	local due = {}
 	for _, script in pairs(self.byGroup) do
 		if frame >= script.wakeFrame then
@@ -335,9 +468,14 @@ function Scripts:tick(frame, milliseconds)
 		else
 			local state, err = self:step(script, frame)
 			if state == "failed" then
-				self.record({ event = "script_failed", group = script.group, error = err })
+				self.record({ event = "script_failed", group = script.group, script = script.name, error = err })
 			elseif state == "ended" then
-				self.record({ event = "script_ended", group = script.group, problem = script.problem })
+				self.record({
+					event = "script_ended",
+					group = script.group,
+					script = script.name,
+					problem = script.problem,
+				})
 			end
 		end
 		if getMilliseconds(start) > milliseconds then

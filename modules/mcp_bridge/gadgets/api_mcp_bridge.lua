@@ -197,6 +197,23 @@ local function rememberVisible(teamID)
 	end
 end
 
+local library = { ---@type McpScriptsLibrary
+	get = function(name)
+		return Script.LuaUI.McpGetScript(name)
+	end,
+	checkSave = function(name, code)
+		return Script.LuaUI.McpCheckScript(name, code)
+	end,
+	save = function(name, description, code)
+		return Script.LuaUI.McpSaveScript(name, description, code)
+	end,
+	addRecords = function(changes)
+		if Script.LuaUI("McpRecordScripts") then
+			Script.LuaUI.McpRecordScripts(changes)
+		end
+	end,
+}
+
 ---@param seat McpSeat
 ---@return McpTeamView
 local function newView(seat)
@@ -209,7 +226,7 @@ local function newView(seat)
 		updates:record(event, frame)
 	end
 	groups:connect({ isIdle = isIdle, record = record })
-	local scripts = earlier.scripts or Scripts.new(teamID, groups)
+	local scripts = earlier.scripts or Scripts.new(teamID, groups, library)
 	scripts:connect(record)
 	updates = Updates.new({
 		getSummary = function()
@@ -289,9 +306,15 @@ function methods.list_groups(teamID, params)
 	return views[teamID].groups:list(params)
 end
 
+---@return boolean
+local function mayWriteScripts()
+	return Spring.GetConfigInt(MAY_WRITE_SETTING, 1) ~= 0
+end
+
 function methods.run_script(teamID, params)
-	if Spring.GetConfigInt(MAY_WRITE_SETTING, 1) == 0 then
-		return nil, "The player does not let you write scripts. Use set_group and give_orders instead"
+	if params.code ~= nil and not mayWriteScripts() then
+		return nil,
+			"The player does not let you write scripts. You can run those that list_scripts shows, by name alone"
 	end
 	return views[teamID].scripts:run(params)
 end
@@ -300,8 +323,19 @@ function methods.stop_script(teamID, params)
 	return views[teamID].scripts:stop(params)
 end
 
-function methods.list_scripts(teamID)
-	return views[teamID].scripts:list()
+function methods.list_scripts(teamID, params)
+	if params.name ~= nil then
+		local script = type(params.name) == "string" and library.get(params.name)
+		if not script or not script.isEnabled then
+			return nil, "The library has no script " .. tostring(params.name) .. " for you"
+		end
+		return { name = script.name, description = script.description, code = script.code }
+	end
+	return {
+		running = views[teamID].scripts:list(),
+		library = Script.LuaUI.McpListScripts(),
+		may_write = mayWriteScripts(),
+	}
 end
 
 function methods.set_updates(teamID, params)
@@ -471,6 +505,7 @@ local function sendGameOver(view, won)
 		local frame = Spring.GetGameFrame()
 		view.updates:record({ event = "game_over", won = won }, frame)
 		CallAsTeam(view.access, view.updates.send, view.updates, "event", frame)
+		view.scripts:onGameOver(won)
 	end
 end
 
@@ -561,10 +596,32 @@ function gadget:Update()
 		end
 		return
 	end
-	local seats, requests = Script.LuaUI.McpTake()
+	local seats, requests, stops = Script.LuaUI.McpTake()
 	followSeats(seats)
+	for _, stop in ipairs(stops or {}) do
+		if views[stop.teamID] then
+			views[stop.teamID].scripts:onStoppedByPlayer(stop.group)
+		end
+	end
 	for _, request in ipairs(requests) do
 		answer(request)
+	end
+end
+
+---For the player's screen.
+local function showRunningScripts()
+	local running = {}
+	for teamID, view in pairs(views) do
+		for _, script in ipairs(view.scripts:list()) do
+			script.teamID = teamID
+			running[#running + 1] = script
+		end
+	end
+	table.sort(running, function(a, b)
+		return a.teamID < b.teamID or a.teamID == b.teamID and a.group < b.group
+	end)
+	if Script.LuaUI("McpShowScripts") then
+		Script.LuaUI.McpShowScripts(running)
 	end
 end
 
@@ -583,6 +640,7 @@ function gadget:GameFrame(frame)
 			EnemyMemory.Refresh(view.seat.teamID, view.allyTeamID, frame)
 			follow(view, frame)
 		end
+		showRunningScripts()
 	end
 end
 
@@ -654,6 +712,7 @@ function gadget:UnitDestroyed(unitID, unitDefID, unitTeam, attackerID, _, attack
 		local view = views[unitTeam]
 		-- what an enemy destroyed was not removed on purpose, whatever the engine calls it
 		local isByEnemy = attackerTeam ~= nil and isEnemy(view, attackerTeam)
+		view.scripts:onLoss(unitID, UnitDefs[unitDefID].metalCost or 0)
 		CallAsTeam(view.access, view.groups.onDestroyed, view.groups, unitID, not isByEnemy and weaponDefID or nil)
 	end
 	for teamID, view in pairs(views) do
@@ -663,6 +722,9 @@ function gadget:UnitDestroyed(unitID, unitDefID, unitTeam, attackerID, _, attack
 			end
 		elseif isEnemy(view, unitTeam) and Spring.IsUnitInLos(unitID, view.allyTeamID) then
 			recordUnitAs(view, "enemy_destroyed", unitID)
+			if attackerID and attackerTeam == teamID then
+				view.scripts:onKill(attackerID, UnitDefs[unitDefID].metalCost or 0)
+			end
 			EnemyMemory.Forget(teamID, unitID)
 		end
 		view.lastSpotted[unitID] = nil

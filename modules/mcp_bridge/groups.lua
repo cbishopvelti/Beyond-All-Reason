@@ -388,6 +388,15 @@ function Groups:isScripted(name)
 	return group ~= nil and group.isScripted == true
 end
 
+---@param unitID UnitID
+---@return string? name of its group, if a script commands the unit
+function Groups:getScriptGroup(unitID)
+	local group = self.groupByUnitID[unitID]
+	if group and group.isScripted and not group.members[unitID].isReleased then
+		return group.name
+	end
+end
+
 ---@param name string
 ---@param isScripted boolean
 function Groups:setScripted(name, isScripted)

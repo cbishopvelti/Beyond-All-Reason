@@ -1510,6 +1510,21 @@
 			"newScripts": {
 				"on": "AIs may write scripts: yes",
 				"off": "AIs may write scripts: no"
+			},
+			"scripts": {
+				"title": "Scripts",
+				"titleRunning": "Scripts (%{count} running)",
+				"stop": "Stop %{script}, run by %{group}",
+				"record": "%{won} won, %{lost} lost",
+				"unused": "not used yet",
+				"isOff": "off",
+				"on": "AIs may run it: yes",
+				"off": "AIs may run it: no",
+				"copy": "Copy its code",
+				"delete": "Delete it",
+				"reset": "Undo all changes and its record",
+				"sure": "Sure? Press again",
+				"more": "More (page %{page} of %{pages})"
 			}
 		},
 		"mapDrawBlocker": {

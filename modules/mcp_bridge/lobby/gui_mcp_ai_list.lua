@@ -23,6 +23,7 @@ local Codes = VFS.Include("LuaMenu/mcp_bridge/codes.lua", nil, VFS.RAW)
 local Instructions = VFS.Include("LuaMenu/mcp_bridge/instructions.lua", nil, VFS.RAW)
 local Listener = VFS.Include("LuaMenu/mcp_bridge/listener.lua", nil, VFS.RAW)
 local Picks = VFS.Include("LuaMenu/mcp_bridge/picks.lua", nil, VFS.RAW)
+local ScriptsWindow = VFS.Include("LuaMenu/mcp_bridge/scripts_window.lua", nil, VFS.RAW)
 local TextArea = VFS.Include("LuaMenu/mcp_bridge/text_area.lua", nil, VFS.RAW)
 
 local PROTOCOL = 2
@@ -67,10 +68,14 @@ local INSTRUCTIONS_HELP = [[
 These tell the chat how to behave. It gets them when it joins, when the match starts, and when you change them before that.]]
 local HELP_CAPTION = "AI help for me: a chat can command my own units"
 local HELP_TOOLTIP = 'Shows "AI help" on your own row, with a code for the chat'
+local WRITE_CAPTION = "AIs may write new scripts during a match"
+local WRITE_TOOLTIP =
+	"A script commands a group of units at the speed of the game. Turned off, AIs can still run those in the list"
 local MOD_OPTION = "mcp_player_client"
 local SELECTOR_NAME = "mcpHelperSelector"
 local CODE_BUTTON_NAME = "mcpCodeButton"
 local PICKS_SECONDS = 0.5
+local MAY_WRITE = "MCPNewScripts" -- engine setting that the match reads
 local PLAYER_HELP = "MCPPlayerHelp" -- engine setting, 1 if a chat may help the player
 
 ---@class McpLobbyClient
@@ -172,6 +177,7 @@ end
 ---@param onClose fun()?
 ---@return table dialog
 ---@return fun() close
+---@return fun() dismiss closes it without calling `onClose`
 local function openDialog(width, height, onClose)
 	local popup
 	local dialog = WG.Chili.Window:New({
@@ -185,15 +191,18 @@ local function openDialog(width, height, onClose)
 		parent = WG.Chobby.lobbyInterfaceHolder,
 		classname = "main_window_small",
 	})
-	local function close()
+	local function dismiss()
 		dialog:Dispose()
 		popup:ClosePopup()
+	end
+	local function close()
+		dismiss()
 		if onClose then
 			onClose()
 		end
 	end
 	popup = WG.Chobby.PriorityPopup(dialog, close)
-	return dialog, close
+	return dialog, close, dismiss
 end
 
 ---@param dialog table
@@ -223,7 +232,7 @@ end
 ---@param default 0|1
 ---@param caption string
 ---@param tooltip string
----@param onChange fun()
+---@param onChange fun()?
 local function addSwitch(dialog, bottom, setting, default, caption, tooltip, onChange)
 	WG.Chili.Checkbox:New({
 		x = 15,
@@ -239,7 +248,9 @@ local function addSwitch(dialog, bottom, setting, default, caption, tooltip, onC
 		OnChange = {
 			function(_, isOn)
 				Spring.SetConfigInt(setting, isOn and 1 or 0)
-				onChange()
+				if onChange then
+					onChange()
+				end
 				picksTimer = PICKS_SECONDS -- tell the clients at once
 			end,
 		},
@@ -257,17 +268,37 @@ end
 local function showSetup(onClose)
 	local gameName = getLobby():GetBattle(getLobby():GetMyBattleID()).gameName
 	local setup = ClientSetup.Get(gameName, getPort())
-	local dialog, close = openDialog(640, 435, onClose)
+	local dialog, close, dismiss = openDialog(640, 465, onClose)
 	local text = WG.Chili.TextBox:New({
 		x = 15,
 		right = 15,
 		y = 15,
-		bottom = 125,
+		bottom = 155,
 		objectOverrideFont = WG.Chobby.Configuration:GetFont(2),
 		text = setup and string.format(SETUP_HELP, getPort()) or NO_SERVER,
 		parent = dialog,
 	})
 	addSwitch(dialog, 80, PLAYER_HELP, 0, HELP_CAPTION, HELP_TOOLTIP, resetHelper)
+	addSwitch(dialog, 110, MAY_WRITE, 1, WRITE_CAPTION, WRITE_TOOLTIP)
+	WG.Chili.Button:New({
+		right = 5,
+		width = 95,
+		bottom = 80,
+		height = 60,
+		caption = "Scripts",
+		classname = "option_button",
+		objectOverrideFont = WG.Chobby.Configuration:GetFont(2),
+		tooltip = "See, edit and turn off the scripts that AIs can run",
+		OnClick = {
+			function()
+				dismiss()
+				ScriptsWindow.Show({ openDialog = openDialog, addButton = addButton }, function()
+					showSetup(onClose)
+				end)
+			end,
+		},
+		parent = dialog,
+	})
 	if setup then
 		addButton(dialog, "0%", "38%", "Copy for Claude Desktop", "action_button", function()
 			Spring.SetClipboard(setup.desktop)

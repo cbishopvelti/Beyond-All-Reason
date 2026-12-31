@@ -36,6 +36,9 @@ MCP client  <-- stdio -->  tools/mcp_server  ---- TCP, 127.0.0.1 -->  widget (Lu
 | `orders.lua` | Methods that act |
 | `groups.lua` | A client's groups of units, with `set_group` and `list_groups` |
 | `standing_orders.lua`, `standing_orders/` | The kinds of standing orders, a file for each |
+| `scripts/library.lua` | The scripts that can be run by name, with their records, kept in `LuaUI/Config/MCPScripts.json` |
+| `scripts/ready_made.lua` | The scripts that come with the game |
+| `lobby/scripts_window.lua` | The lobby's window for the library |
 | `scripts/runner.lua` | The scripts that a client writes: what they may call, and when they run |
 | `scripts/sandbox.lua` | Runs one script, cut off from the rest of the game |
 | `order_names.lua` | What a unit is doing, in the names of `give_orders` |
@@ -199,9 +202,9 @@ the same area merge until they are sent, and `count` says how many there were.
 | `standing_order_fired` | `group`, `order` (its kind), `count`, `names`, `x`, `z`: units that a standing order set in motion, such as those that retreat or buildings to be replaced |
 | `standing_order_ended` | `group`, `order`, `reason` |
 | `group_empty` | `group`: its last unit is gone, and no factory feeds it. Its standing orders stay |
-| `script_message` | `group`, `text`: what a script tells |
-| `script_failed` | `group`, `error`, with the line: the script has stopped |
-| `script_ended` | `group`, `problem` as in `list_scripts`: the script has reached its end |
+| `script_message` | `group`, `script`, `text`: what a script tells |
+| `script_failed` | `group`, `script`, `error`, with the line: the script has stopped |
+| `script_ended` | `group`, `script`, `problem` as in `list_scripts`: the script has reached its end |
 | `missile_ready` | `unit_id`, `name`, `ready` (count): a unit has built a missile that is launched by order |
 | `missile_launched` | `unit_id`, `name`, `target_x`, `target_z`, `ready` (those left) |
 | `missile_result` | `unit_id`, `name`, `result` (`landed` or `intercepted`), `x`, `z` where it ended, `destroyed` (`{name: count}`, what the team saw it destroy) |
@@ -245,7 +248,7 @@ turrets find their own work, so they are never reported idle.
 | `list_build_options` | `unit_id` | `options`: `name`, `title`, `kind`, `metal_cost`, `energy_cost`, `tech_level` |
 | `find_build_position` | `name`, `x`, `z`, `radius` (default 600, max 2000), `facing` (0 to 3, default 0) | `x`, `z`, `facing` of the nearest legal position that overlaps no building your builders have queued. Extractors go to the nearest free spot |
 | `list_groups` | `group` | `groups`, as [below](#groups-and-standing-orders); only the named one, with unit IDs, when `group` is given |
-| `list_scripts` | | `running`: `group`, `units` (how many it may command now), `seconds` since its start, `slowest_ms` in one frame, and `problem`, why its last failed order failed |
+| `list_scripts` | `name` | With `name`: the `name`, `description` and `code` of that script. Without: `library`: `name`, `description`, `record` (`matches`, `won`, `lost`, `failed_runs`, `metal_destroyed`, `metal_lost`), missing if never used. `may_write` (boolean). `running`: `group`, `script`, `units` (how many it may command now), `seconds` since its start, `slowest_ms` in one frame, and `problem`, why its last failed order failed |
 | `list_features` | `x`, `z`, `radius`, `detail` (`areas`, `features`; default `areas`), `limit` (of areas or features; default 50, max 500) | `areas`: `x`, `z` and `radius` of a circle around the features, `count`, `metal`, `energy`, `wrecks` (`{name: count}` of the units that can be resurrected). Or `features`: `feature_id`, `name`, `x`, `z`, `metal`, `energy`, `resurrectable` (unit name). `total` (features), `truncated` |
 
 #### The strategy guide
@@ -269,7 +272,7 @@ estimates without a source.
 | --- | --- | --- |
 | `give_orders` | `orders`, a list of up to 100 | `results`, one per order in the same sequence: `ok`, `units` (count), `error`, `skipped`, the IDs that are dead or not the team's, `retreating`, how many of a `group` were left out, and `places` of a `build` order, the `[x, z]` of each building |
 | `set_group` | `group`, `add`, `remove`, `join_from`, `join_kind`, `retreat`, `attack_when_gathered`, `defend`, `scout`, `avoid_guns`, `balance_economy`, `rebuild`, `claim_metal`, `reclaim`, `cancel`, `disband` | The group, as [below](#groups-and-standing-orders), and `skipped` for the IDs in `add` that are dead or not the team's |
-| `run_script` | `group`, `code` (Lua, up to 16000 characters), `args` (an object) | `group`, `state` (`running` or `ended`), `problem`. An error, with the line, when the script fails before its first pause. See [below](#scripts) |
+| `run_script` | `group`, `name`, `code` (Lua, up to 16000 characters; without it, the script `name` of the library runs), `description`, `args` (an object) | `group`, `script`, `not_saved` (why, if the library could not keep it), `state` (`running` or `ended`), `problem`. An error, with the line, when the script fails before its first pause. See [below](#scripts) |
 | `stop_script` | `group` | `group`, `state` (`stopped`) |
 | `set_updates` | `interval_seconds` (5 to 600), `min_gap_seconds` (1 to 120), `wake_on` (event names); each optional | The settings now in force |
 | `set_game_speed` | `speed` (0.1 to 20), `paused` (boolean); each optional | `requested`, the params as applied. Refused while more than one client has a team, or the client plays another team than the local player's while that player is in the game |
@@ -409,7 +412,7 @@ Groups belong to the client's seat. They last until the client leaves the team, 
 
 ### Scripts
 
-For what no standing order does, a client writes a script in Lua and runs it for one of its groups. The description of
+For what no standing order does, a client runs a script in Lua for one of its groups: one of the library, or its own. The description of
 `run_script` in the server's `tools.py` tells the LLM what a script may call. Scripts last as long as groups do.
 
 What keeps a script in bounds:
@@ -429,7 +432,15 @@ A direct order wins over a script as it does over a standing order. `retreat` go
 no script, and a group with a script no other standing order.
 
 The player can keep clients from writing scripts, with a button in the panel: the engine setting `MCPNewScripts`, 0 for no.
-Scripts that run already go on.
+Scripts that run already go on, and those of the library can still be run.
+
+The library keeps every script that a client runs, once its code compiles, with up to 60 of them; then the client's script
+unused for longest makes room. A script has a record: the matches it ran in and how they ended, the metal in what its units
+destroyed, as far as the team saw, and in the units it lost. The match and the lobby share the file, so each reads it anew
+for every change. The player can edit, rename, delete and turn off scripts in the lobby, and do the last two in the panel.
+A client cannot replace a script of the game or of the player, nor use one that is turned off.
+
+The panel shows the scripts that run for the player's allies, not for enemies, and can stop them.
 
 ## Text from the game
 

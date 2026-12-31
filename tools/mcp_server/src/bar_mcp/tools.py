@@ -428,11 +428,14 @@ class ListGroups(Params):
 
 
 class RunScript(ActingParams):
-    """Have the game run a Lua script of yours for one group, at game speed and without further calls from you.
+    """Have the game run a Lua script for one group, at game speed and without further calls from you.
 
     Use it for what no standing order does, such as raiding several places in turn or dodging: what you would otherwise do
     by watching and ordering again and again. It replaces the script that the group had. The answer has the mistakes that
     show at once, with their line; a later one comes as a script_failed event.
+
+    With `name` alone, it runs a script of the library, which list_scripts shows. With `code`, it runs your own and keeps
+    it in the library under `name`, for this match and later ones. Write it for any map, with places and types in `args`.
 
     The script has `args` and these functions:
     - wait(seconds): every loop needs one. wait_for(event, seconds) returns the event, or nil when the time is over:
@@ -443,7 +446,7 @@ class RunScript(ActingParams):
     - give_orders({command = "move", x = 1, z = 2}): one order or a list, as in the tool give_orders. Without unit_ids, all
       of my_units() carry it out. Returns a list with `ok` and `error` for each.
     - get_unit, list_units, list_features, find_build_position, get_path, get_unit_type, get_summary: as the tools, with
-      one table, such as get_unit({unit_id = 5}). They raise an error for a unit that is gone or out of sight.
+      one table, such as get_unit({unit_id = 5}), which is nil for a unit that is gone or out of sight.
     - tell(text): sends you a script_message event, up to 5 a minute. Only for what you must act on.
     - time(): game seconds. Of Lua, there is math, table.insert, remove and sort, string.format, sub, lower, upper and
       plain find, and the basics, without pcall and require.
@@ -457,7 +460,13 @@ class RunScript(ActingParams):
     """
 
     group: Annotated[str, Field(description="A group of set_group")]
-    code: Annotated[str, Field(max_length=16000, description="Lua")]
+    name: Annotated[
+        str, Field(min_length=1, max_length=40, pattern=r"^[\w-]+$", description="Such as raid_extractors")
+    ]
+    code: Annotated[str | None, Field(max_length=16000, description="Lua. Leave out to run one of the library")] = None
+    description: Annotated[
+        str | None, Field(max_length=300, description="With code: what it does and which args it takes, for later matches")
+    ] = None
     args: Annotated[dict[str, Any] | None, Field(description="Values for the script, such as places")] = None
 
 
@@ -468,7 +477,13 @@ class StopScript(Params):
 
 
 class ListScripts(Params):
-    """Your running scripts. `units` is how many each may command now, and `problem` why its last failed order failed."""
+    """The scripts you run, and the library of those you can run by name, the best record first.
+
+    In `running`, `units` is how many each may command now, and `problem` why its last failed order failed. In `library`,
+    `record` is from all matches so far. `may_write` is false when the player lets you run only these.
+    """
+
+    name: Annotated[str | None, Field(description="Only this one of the library, with its code")] = None
 
 
 class SetUpdates(Params):

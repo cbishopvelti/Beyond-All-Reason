@@ -23,10 +23,15 @@ describe("MCP Bridge gadget", function()
 	local stockpileTargets ---@type table[]
 	local toUnsynced ---@type table[]
 	local mayWrite ---@type integer
+	local library ---@type table<string, McpLibraryScript>
+	local records ---@type table<string, table<string, integer>>[]
+	local runningShown ---@type table[]
+	local stops ---@type table[]
 	local registered ---@type integer? which commands UnitCommand hears of
 
 	local function start(isSynced)
 		gadget, callins, syncActions, stockpileTargets, toUnsynced = {}, {}, {}, {}, {}
+		library, records, runningShown, stops = {}, {}, {}, {}
 		env = SpecEnv.new({
 			gadget = gadget,
 			gadgetHandler = {
@@ -59,7 +64,23 @@ describe("MCP Bridge gadget", function()
 					McpTake = function()
 						local taken = requests
 						requests = {}
-						return seats, taken
+						return seats, taken, stops
+					end,
+					McpGetScript = function(name)
+						return library[name]
+					end,
+					McpCheckScript = function() end,
+					McpSaveScript = function(name, description, code)
+						library[name] = { name = name, description = description, code = code, isEnabled = true }
+					end,
+					McpListScripts = function()
+						return { { name = "raid" } }
+					end,
+					McpRecordScripts = function(changes)
+						records[#records + 1] = changes
+					end,
+					McpShowScripts = function(running)
+						runningShown = running
 					end,
 					McpDeliver = function(clientID, message, seatID)
 						delivered[#delivered + 1] = { clientID = clientID, message = message, seatID = seatID }
@@ -309,17 +330,56 @@ describe("MCP Bridge gadget", function()
 			start(false)
 			gadget:Update()
 			assert.is_true(request("set_group", { group = "army", add = { 12 } }).ok)
-			local script = { group = "army", code = "while true do wait(1) end" }
+			local script = { group = "army", name = "hold", code = "while true do wait(1) end" }
 			assert.is_true(request("run_script", script).ok)
 			local before = seats
 			seats = nil
 			gadget:Update()
 			seats = before
 			gadget:GameFrame(frame + 1)
-			assert.equal("army", request("list_scripts").result.running[1].group)
+			local list = request("list_scripts").result
+			assert.equal("army", list.running[1].group)
+			assert.equal("raid", list.library[1].name)
+			assert.is_true(list.may_write)
+			assert.equal(script.code, request("list_scripts", { name = "hold" }).result.code)
+			assert.is_false(request("list_scripts", { name = "nope" }).ok)
 			mayWrite = 0
 			assert.matches("does not let you", request("run_script", script).error)
 			assert.is_true(request("stop_script", { group = "army" }).ok)
+			assert.is_true(request("run_script", { group = "army", name = "hold" }).ok)
+		end)
+
+		it("shows the player what runs, stops it for them, and records the outcome", function()
+			start(false)
+			gadget:Update()
+			requests = {
+				{
+					clientID = 51,
+					teamID = RED,
+					id = 1,
+					method = "set_group",
+					params = { group = "army", add = { 12 } },
+				},
+				{
+					clientID = 51,
+					teamID = RED,
+					id = 2,
+					method = "run_script",
+					params = { group = "army", name = "hold", code = "while true do wait(1) end" },
+				},
+			}
+			gadget:Update()
+			gadget:GameFrame(30)
+			assert.equal(RED, runningShown[1].teamID)
+			assert.equal("hold", runningShown[1].script)
+			stops = { { teamID = RED, group = "army" }, { teamID = BLUE, group = "army" } }
+			gadget:Update()
+			stops = {}
+			gadget:GameFrame(60)
+			assert.same({}, runningShown)
+			gadget:GameOver({ RED })
+			assert.equal(1, records[#records].hold.runs)
+			assert.equal(1, (records[#records].hold.won or 0) + (records[#records].hold.lost or 0))
 		end)
 
 		it("shows nothing of a team the player has no right to, whatever LuaUI asks", function()
