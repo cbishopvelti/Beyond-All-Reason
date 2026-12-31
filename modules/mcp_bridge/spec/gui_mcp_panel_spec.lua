@@ -48,6 +48,7 @@ describe("MCP Panel widget", function()
 	local clients ---@type table[]
 	local clipboard ---@type string?
 	local sounds ---@type string[]
+	local settings ---@type table<string, integer>
 	local archive ---@type string where the game is
 
 	local function start(config)
@@ -113,6 +114,12 @@ describe("MCP Panel widget", function()
 				end,
 				GetConfigFloat = function(_, default)
 					return default
+				end,
+				GetConfigInt = function(name, default)
+					return settings[name] or default
+				end,
+				SetConfigInt = function(name, value)
+					settings[name] = value
 				end,
 				GetTeamColor = function()
 					return 1, 0, 0
@@ -186,6 +193,7 @@ describe("MCP Panel widget", function()
 	end
 
 	before_each(function()
+		settings = {}
 		clipboard, archive = nil, "/bar/games/BAR.sdd"
 		teams = {
 			{ teamID = 0, name = "Chris", isOwn = true },
@@ -251,6 +259,17 @@ describe("MCP Panel widget", function()
 		text = table.concat(text, " ")
 		assert.is_truthy(text:find("quiet", 1, true) and text:find("alpha", 1, true))
 		assert.is_truthy(text:find("missingWithCode", 1, true) and text:find("4827", 1, true))
+	end)
+
+	it("turns off and on whether AIs may write scripts", function()
+		start()
+		WG.mcpBridge = newBridge(teams, clients)
+		widget:Update()
+		clickAt(find("on"))
+		assert.equal(0, settings.MCPNewScripts)
+		clickAt(find("off"))
+		assert.equal(1, settings.MCPNewScripts)
+		assert.is_true(shows("on"))
 	end)
 
 	it("gives a free team to a waiting AI", function()

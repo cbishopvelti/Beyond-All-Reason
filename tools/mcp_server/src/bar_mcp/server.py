@@ -52,7 +52,7 @@ A `seat` has your `instructions`, inside its `lobby` before the match: how the p
 If it has `tell_user`, do that first: the user cannot see in the chat that you are connected. Your \
 `role` is `helper` when you serve the player on their own team, and `ai` when you play an AI by yourself. \
 get_guide says how the match is won and how to play it, get_summary, get_map and list_teams how it stands. \
-A group from set_group follows its standing orders without you. \
+A group from set_group follows its standing orders without you, and run_script has it follow a script you write. \
 Positions are x and z in elmos from the north-west corner. You see only what your team sees.
 
 With each step you read this whole chat again, which costs the user, so take few. Make all calls that do not need \

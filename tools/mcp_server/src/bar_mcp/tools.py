@@ -30,6 +30,9 @@ EventName = Literal[
     "standing_order_fired",
     "standing_order_ended",
     "group_empty",
+    "script_message",
+    "script_failed",
+    "script_ended",
     "missile_ready",
     "missile_launched",
     "missile_result",
@@ -424,6 +427,50 @@ class ListGroups(Params):
     group: Annotated[str | None, Field(description="Only this one, with the IDs of its units")] = None
 
 
+class RunScript(ActingParams):
+    """Have the game run a Lua script of yours for one group, at game speed and without further calls from you.
+
+    Use it for what no standing order does, such as raiding several places in turn or dodging: what you would otherwise do
+    by watching and ordering again and again. It replaces the script that the group had. The answer has the mistakes that
+    show at once, with their line; a later one comes as a script_failed event.
+
+    The script has `args` and these functions:
+    - wait(seconds): every loop needs one. wait_for(event, seconds) returns the event, or nil when the time is over:
+      under_attack, unit_destroyed, unit_finished, enemy_spotted or enemy_destroyed, with unit_id, name, x and z.
+    - my_units(): IDs of the group's units that it may command now. Ask again after each wait, because units die.
+    - enemies_near(x, z, radius): those you see, nearest first, each with unit_id, x, z, distance, and name, range (0 when
+      unarmed) and is_building, which are nil for one seen only on radar.
+    - give_orders({command = "move", x = 1, z = 2}): one order or a list, as in the tool give_orders. Without unit_ids, all
+      of my_units() carry it out. Returns a list with `ok` and `error` for each.
+    - get_unit, list_units, list_features, find_build_position, get_path, get_unit_type, get_summary: as the tools, with
+      one table, such as get_unit({unit_id = 5}). They raise an error for a unit that is gone or out of sight.
+    - tell(text): sends you a script_message event, up to 5 a minute. Only for what you must act on.
+    - time(): game seconds. Of Lua, there is math, table.insert, remove and sort, string.format, sub, lower, upper and
+      plain find, and the basics, without pcall and require.
+
+    Example: `while #my_units() > 0 do for _, e in ipairs(enemies_near(args.x, args.z, 900)) do if e.range == 0 then
+    give_orders({command = "attack", target_id = e.unit_id}) break end end wait(2) end`
+
+    It sees what you see and commands only its group. Direct orders, yours or the player's, go first: they take a unit
+    from the script until you `add` it to the group again. The group keeps retreat and avoid_guns, and no other standing
+    orders.
+    """
+
+    group: Annotated[str, Field(description="A group of set_group")]
+    code: Annotated[str, Field(max_length=16000, description="Lua")]
+    args: Annotated[dict[str, Any] | None, Field(description="Values for the script, such as places")] = None
+
+
+class StopScript(Params):
+    """Stop the script of a group. Its units keep the orders they have."""
+
+    group: str
+
+
+class ListScripts(Params):
+    """Your running scripts. `units` is how many each may command now, and `problem` why its last failed order failed."""
+
+
 class SetUpdates(Params):
     """Change when you get an update about the game. Returns the settings now in force."""
 
@@ -438,7 +485,7 @@ class SetUpdates(Params):
         Field(
             description="Events that send an update at once; the others wait for the next one. Replaces the list, "
             "which starts as game_start, game_over, under_attack, unit_idle, unit_destroyed, factory_blocked, "
-            "standing_order_ended, group_empty and the missile and nuke events"
+            "standing_order_ended, group_empty, and the script, missile and nuke events"
         ),
     ] = None
 
@@ -501,10 +548,13 @@ QUERIES: dict[str, type[Params]] = {
     "find_build_position": FindBuildPosition,
     "list_features": ListFeatures,
     "list_groups": ListGroups,
+    "list_scripts": ListScripts,
 }
 ORDERS: dict[str, type[Params]] = {
     "give_orders": GiveOrders,
     "set_group": SetGroup,
+    "run_script": RunScript,
+    "stop_script": StopScript,
     "set_updates": SetUpdates,
     "set_game_speed": SetGameSpeed,
 }

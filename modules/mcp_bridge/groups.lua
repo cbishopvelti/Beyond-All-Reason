@@ -13,6 +13,8 @@ local MAX_NAME_LENGTH = 40
 local NO_ORDER = "none"
 -- Each has all of the group go somewhere, so a group can have only one.
 local POSTS = { "defend", "attack_when_gathered", "scout" }
+-- The standing orders that a group keeps while a script commands it.
+local BESIDE_SCRIPTS = { retreat = true, avoid_guns = true }
 local JOIN_KINDS = { combat = true, builder = true }
 
 local KINDS, SEQUENCE = StandingOrders.KINDS, StandingOrders.SEQUENCE
@@ -24,6 +26,7 @@ local KINDS, SEQUENCE = StandingOrders.KINDS, StandingOrders.SEQUENCE
 ---@field joinKind "combat"|"builder"
 ---@field orders table<string, table> by kind
 ---@field isEmptyReported boolean
+---@field isScripted boolean? whether a script commands it
 
 ---@class McpGroupsCallbacks
 ---@field isIdle fun(unitID: UnitID): boolean
@@ -187,6 +190,7 @@ function Groups:describe(group, withUnitIDs)
 		join_from = group.factoryIDs[1] and group.factoryIDs or nil,
 		join_kind = group.factoryIDs[1] and group.joinKind or nil,
 		standing_orders = standingOrders,
+		script = group.isScripted or nil,
 	}
 end
 
@@ -296,6 +300,9 @@ function Groups:isStandingBy(unitID)
 	if not group then
 		return false
 	end
+	if group.isScripted and not group.members[unitID].isReleased then
+		return true
+	end
 	for kind, order in pairs(group.orders) do
 		if KINDS[kind].isStandingBy(group.members[unitID], order) then
 			return true
@@ -330,6 +337,63 @@ function Groups:getOrderable(name)
 			)
 	end
 	return unitIDs, retreating
+end
+
+---The members that a script may command: all but those that retreat, turn back from a gun, or got a direct order.
+---@param name string
+---@return UnitID[]
+function Groups:getScripted(name)
+	local unitIDs = {}
+	local group = self.groups[name]
+	if group then
+		for _, unitID in ipairs(table.sortedKeys(group.members)) do
+			local member = group.members[unitID]
+			local isTurningBack = member.heldBy and not self.callbacks.isIdle(unitID)
+			if self:isOwnUnit(unitID) and not member.retreat and not member.isReleased and not isTurningBack then
+				unitIDs[#unitIDs + 1] = unitID
+			end
+		end
+	end
+	return unitIDs
+end
+
+---@param name any
+---@return boolean canScript
+---@return string? err
+function Groups:canScript(name)
+	local group = self.groups[name]
+	if not group then
+		return false, getMissingText(name)
+	end
+	for kind in pairs(group.orders) do
+		if not BESIDE_SCRIPTS[kind] then
+			return false, "A script takes the place of " .. kind .. ". Cancel that with set_group first"
+		end
+	end
+	return true
+end
+
+---Units that wait in front of a gun move again when their script says so.
+---@param unitIDs UnitID[] of a script's group
+function Groups:onScriptOrder(unitIDs)
+	for _, unitID in ipairs(unitIDs) do
+		self.groupByUnitID[unitID].members[unitID].heldBy = nil
+	end
+end
+
+---@param name string
+---@return boolean
+function Groups:isScripted(name)
+	local group = self.groups[name]
+	return group ~= nil and group.isScripted == true
+end
+
+---@param name string
+---@param isScripted boolean
+function Groups:setScripted(name, isScripted)
+	if self.groups[name] then
+		self.groups[name].isScripted = isScripted
+	end
 end
 
 --------------------------------------------------------------------------------
@@ -398,6 +462,14 @@ function Groups:readChanges(group, params)
 				return nil, kind .. ": " .. err
 			end
 			changes.orders[kind] = order
+		end
+	end
+	if group.isScripted then
+		for kind in pairs(changes.orders) do
+			if not BESIDE_SCRIPTS[kind] then
+				return nil,
+					"A script commands " .. group.name .. ", so it takes no " .. kind .. ". Use stop_script first"
+			end
 		end
 	end
 	local function isActive(kind)

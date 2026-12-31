@@ -125,6 +125,16 @@ def test_standing_orders_reach_the_game_as_given():
     asyncio.run(scenario())
 
 
+def test_a_script_reaches_the_game_as_written():
+    async def scenario():
+        async with match() as (_, player, client):
+            script = {"group": "raid", "code": "wait(1)", "args": {"spots": [[1, 2]], "name": None}}
+            _, request = await asyncio.gather(call(client, "run_script", **script), player.answer(ok=True, result={}))
+            assert request["params"] == script
+
+    asyncio.run(scenario())
+
+
 def test_float32_noise_is_rounded_away():
     async def scenario():
         async with match() as (_, player, client):

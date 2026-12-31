@@ -22,6 +22,7 @@ describe("MCP Bridge gadget", function()
 	local syncActions ---@type table<string, function>
 	local stockpileTargets ---@type table[]
 	local toUnsynced ---@type table[]
+	local mayWrite ---@type integer
 	local registered ---@type integer? which commands UnitCommand hears of
 
 	local function start(isSynced)
@@ -135,6 +136,18 @@ describe("MCP Bridge gadget", function()
 			},
 			Spring = {
 				Log = function() end,
+				GetConfigInt = function()
+					return mayWrite
+				end,
+				GetTimer = function()
+					return 0
+				end,
+				DiffTimers = function()
+					return 0
+				end,
+				GetUnitHealth = function()
+					return 1, 1
+				end,
 				GetLocalPlayerID = function()
 					return 0
 				end,
@@ -257,7 +270,7 @@ describe("MCP Bridge gadget", function()
 	before_each(function()
 		seats = { { seatID = 1, teamID = RED, clientID = 51 }, { seatID = 2, teamID = BLUE, clientID = 52 } }
 		requests, delivered, idle, given = {}, {}, {}, {}
-		frame = 300
+		frame, mayWrite = 300, 1
 		players = { [0] = { spectator = false, team = HUMAN_TEAM } }
 		units = {
 			[11] = { team = RED, def = BUILDER, seenBy = {} },
@@ -285,6 +298,28 @@ describe("MCP Bridge gadget", function()
 				assert.is_false(delivered[i].message.ok)
 				assert.is_string(delivered[i].message.error)
 			end
+		end)
+
+		it("runs scripts, also through a reload of LuaUI, unless the player forbids new ones", function()
+			local function request(method, params)
+				requests = { { clientID = 51, teamID = RED, id = 1, method = method, params = params or {} } }
+				gadget:Update()
+				return table.remove(delivered).message
+			end
+			start(false)
+			gadget:Update()
+			assert.is_true(request("set_group", { group = "army", add = { 12 } }).ok)
+			local script = { group = "army", code = "while true do wait(1) end" }
+			assert.is_true(request("run_script", script).ok)
+			local before = seats
+			seats = nil
+			gadget:Update()
+			seats = before
+			gadget:GameFrame(frame + 1)
+			assert.equal("army", request("list_scripts").result.running[1].group)
+			mayWrite = 0
+			assert.matches("does not let you", request("run_script", script).error)
+			assert.is_true(request("stop_script", { group = "army" }).ok)
 		end)
 
 		it("shows nothing of a team the player has no right to, whatever LuaUI asks", function()
